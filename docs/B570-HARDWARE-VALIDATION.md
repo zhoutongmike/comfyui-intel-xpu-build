@@ -1,7 +1,7 @@
 # Intel Arc B570 hardware validation log
 
 **Status:** ongoing; this document records only tests actually run on physical hardware.  
-**Last updated:** 2026-12-07  
+**Last updated:** 2026-12-08  
 **Test scope:** native `omni_xpu_kernel` wheel smoke and numerical checks. This is not a claim that all OmniXPU operators or the full ComfyUI integration are supported.
 
 ## 1. Test platform
@@ -104,6 +104,63 @@ First test:
 
 Both outputs exactly matched the independently calculated reference for these test inputs.
 
+
+### 3.5 Larger INT8 Linear case
+
+A second, larger INT8 Linear test was completed after the initial case:
+
+- Activation: `[16, 1024]`
+- Weight: INT8 `[512, 1024]`
+- Output: `[16, 512]`
+- Bias: enabled
+- Tested activation/output dtypes: FP16 and BF16
+- Reference: rowwise-quantized activation, CPU INT32 matrix multiplication, activation/weight scale multiplication, bias addition, then cast to the requested output dtype
+
+| Dtype | Max absolute error | Mean absolute error | NaN / Inf | Result |
+|---|---:|---:|---|---|
+| FP16 | 0 | 0 | none | PASS |
+| BF16 | 0 | 0 | none | PASS |
+
+Both tested outputs exactly matched the independently calculated reference. This extends the tested INT8 Linear coverage, but does not establish support for arbitrary dimensions or all optional paths.
+
+### 3.6 FP8 quantize and dequantize
+
+Python exports inspected in `omni_xpu_kernel.fp8`:
+
+- `quantize_per_tensor(x, scale, out_dtype=torch.float8_e4m3fn)`
+- `dequantize_per_tensor(x, scale, out_dtype=torch.bfloat16)`
+- `stochastic_rounding(x, rng, out_dtype=torch.float8_e4m3fn)`
+
+The native capability report listed `quantize_per_tensor`, `dequantize_per_tensor`, and `stochastic_rounding`. The tested scale was an XPU FP32 scalar with value `1.0`; input shape was `[4, 1024]`.
+
+| Input dtype | FP8 dtype | Dequantized output dtype | Max / mean abs. error vs direct FP8 cast reference | Result |
+|---|---|---|---:|---|
+| FP16 | E4M3FN | FP16 | 0 / 0 | PASS |
+| BF16 | E4M3FN | BF16 | 0 / 0 | PASS |
+| FP16 | E5M2 | FP16 | 0 / 0 | PASS |
+| BF16 | E5M2 | BF16 | 0 / 0 | PASS |
+
+**Reference interpretation:** the reference was the input converted to the same FP8 dtype and then cast back to the original input dtype. Therefore, zero error establishes agreement with that direct-cast reference for these inputs; it does not mean FP8 quantization is lossless relative to the original full-precision values.
+
+### 3.7 FP8 stochastic rounding
+
+The stochastic rounding kernel was tested with input shape `[4, 1024]` for all four combinations of FP16/BF16 input and E4M3FN/E5M2 output. All calls completed successfully; output dtype, shape, and XPU device were correct. Because PyTorch XPU does not implement `isinf` for these FP8 tensors (and some direct FP8 arithmetic such as `abs` is also unsupported), finite-value checks were performed after converting the output to FP32.
+
+A follow-up RNG behavior test used shape `[16, 1024]` (16,384 elements) for each combination. It compared two executions with the same RNG tensor, a run with a different RNG tensor, and ordinary `quantize_per_tensor` output:
+
+| Input → FP8 | Same RNG repeat identical | Elements changed with different RNG | Different RNG changed (%) | Different from deterministic quantize | Stochastic max abs. error vs input | Deterministic max abs. error vs input |
+|---|---|---:|---:|---:|---:|---:|
+| FP16 → E4M3FN | yes | 5,421 / 16,384 | 33.09% | 4,048 | 0.2421875 | 0.125 |
+| BF16 → E4M3FN | yes | 5,388 / 16,384 | 32.88% | 4,062 | 0.234375 | 0.125 |
+| FP16 → E5M2 | yes | 5,441 / 16,384 | 33.21% | 4,064 | 0.6484375 | 0.3515625 |
+| BF16 → E5M2 | yes | 5,495 / 16,384 | 33.54% | 4,149 | 33.54% | 0.46875 | 0.3125 |
+
+**Result:** reproducibility and RNG sensitivity both PASS for all four combinations. Identical input plus identical RNG produced bitwise-identical FP32-converted outputs; changing the RNG changed roughly one third of the output elements. The stochastic outputs also differed from deterministic quantization as expected.
+
+The stochastic maximum absolute errors were higher than the deterministic round-to-nearest comparison in these samples. This is not by itself a failure: stochastic rounding can select either adjacent representable value rather than always selecting the nearest one. However, these tests do **not** establish statistical unbiasedness, error-distribution quality, or long-run RNG quality. Those require separate repeated-sample statistical tests.
+
+The runtime continued to emit the generic BMG `experimental-fallback` warning for device ID `0xE20C`; the warning did not prevent these FP8 tests from executing and does not authorize performance claims.
+
 ## 4. API inventory observation
 
 The runtime's earlier `native_capabilities()` report listed `quantize_int8_rowwise_fused`, but the Python `omni_xpu_kernel.int8` module did not export that attribute when checked with `hasattr`. The non-fused `quantize_int8_rowwise` function is exported and was tested successfully.
@@ -118,7 +175,9 @@ Established for the tested wheel and test inputs:
 - The tested FP16/BF16 RMSNorm cases execute and produce finite outputs.
 - The tested INT8 GEMM exactly matches an INT32 CPU reference.
 - The tested rowwise quantization/dequantization paths execute for FP16 and BF16.
-- The tested INT8 Linear cases execute for FP16 and BF16 and exactly match their quantized CPU references.
+- The tested INT8 Linear cases execute for FP16 and BF16 and exactly match their quantized CPU references, including one larger biased case.
+- The tested FP8 quantize/dequantize cases agree with the direct FP8-cast reference for FP16/BF16 inputs and E4M3FN/E5M2 outputs.
+- FP8 stochastic rounding executes for all four dtype combinations; same-RNG reproducibility and different-RNG sensitivity passed.
 
 Not established:
 
@@ -133,7 +192,8 @@ Not established:
 
 Not yet run as of this update:
 
-- Larger INT8 Linear case: activation `[16, 1024]`, weight `[512, 1024]`, output `[16, 512]`, with bias; FP16 and BF16.
+- Statistical validation of FP8 stochastic rounding (bias and error distribution), larger FP8 shapes, and edge cases.
+- FP8 GEMM / oneDNN FP8 execution path; no FP8 GEMM has been tested yet.
 - Broader shapes, edge cases, and additional operator families.
 - End-to-end ComfyUI integration tests.
 
