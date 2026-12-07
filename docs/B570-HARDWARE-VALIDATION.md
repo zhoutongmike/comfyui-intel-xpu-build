@@ -178,6 +178,7 @@ Established for the tested wheel and test inputs:
 - The tested INT8 Linear cases execute for FP16 and BF16 and exactly match their quantized CPU references, including one larger biased case.
 - The tested FP8 quantize/dequantize cases agree with the direct FP8-cast reference for FP16/BF16 inputs and E4M3FN/E5M2 outputs.
 - FP8 stochastic rounding executes for all four dtype combinations; same-RNG reproducibility and different-RNG sensitivity passed.
+- The oneDNN FP8 W8A16 GEMM path executes for FP16/BF16 activations and E4M3FN/E5M2 weights at the tested shapes, with and without bias, and with non-unit per-output-channel scales.
 
 Not established:
 
@@ -193,8 +194,68 @@ Not established:
 Not yet run as of this update:
 
 - Statistical validation of FP8 stochastic rounding (bias and error distribution), larger FP8 shapes, and edge cases.
-- FP8 GEMM / oneDNN FP8 execution path; no FP8 GEMM has been tested yet.
+- Further FP8 GEMM shape, layout, scale-range, and edge-case testing; current results cover only the specific dimensions and scale ranges recorded above.
 - Broader shapes, edge cases, and additional operator families.
 - End-to-end ComfyUI integration tests.
 
 Test reports should be appended only after the corresponding command has actually run. A build or import success must not be presented as an operator runtime pass.
+
+
+### 3.8 FP8 GEMM (oneDNN W8A16)
+
+Operator inspected and tested: `omni_xpu_kernel.linear.onednn_w8a16_fp8(x, weight, scales, bias=None)`, with the optional `try_onednn_w8a16_fp8` wrapper used for primitive availability checks.
+
+The exposed interface accepts activation `x [..., K]` in FP16/BF16, FP8 weight `[N, K]`, FP32 per-output-channel scales `[N]`, optional bias `[N]`, and returns `[..., N]` in the activation dtype.
+
+**Shape constraint discovered during testing:** an initial probe at `M=16, K=256, N=128` was rejected with `FP8 GEMM shape outside efficient range`; the implementation reported the requirements `M<=8192, K>=2048, effective_N<=4096`. This was a precondition failure before primitive creation, not evidence of unsupported B570 hardware. All subsequent tests used `K=2048`.
+
+#### Primitive and correctness test: M=16, K=2048, N=128, bias enabled
+
+- Weight formats: E4M3FN and E5M2.
+- Activation/output formats: FP16 and BF16.
+- Per-channel scales: FP32 XPU tensor of ones.
+- Bias: enabled.
+- Reference: CPU/XPU-independent FP32 matrix multiplication using the actual quantized FP8 weights, followed by bias addition and cast to the activation dtype.
+
+| Activation dtype | Weight dtype | Primitive | Max abs. error | Mean abs. error | NaN / Inf | Result |
+|---|---|---|---:|---:|---|---|
+| FP16 | E4M3FN | available | 0 | 0 | none | PASS |
+| BF16 | E4M3FN | available | 0 | 0 | none | PASS |
+| FP16 | E5M2 | available | 0.001953125 | 0.0000010729 | none | PASS |
+| BF16 | E5M2 | available | 0 | 0 | none | PASS |
+
+After this test, the success cache contained four entries (4 misses, size 4); the failure cache had zero failures and zero negative hits.
+
+#### Larger no-bias test: M=64, K=2048, N=512
+
+- Bias: omitted (`None`).
+- Per-channel scales: FP32 XPU tensor of ones.
+- Reference: CPU FP32 matrix multiplication using the actual FP8 weights, then cast to the activation dtype.
+
+| Activation dtype | Weight dtype | Primitive | Max abs. error | Mean abs. error | NaN / Inf | Result |
+|---|---|---|---:|---:|---|---|
+| FP16 | E4M3FN | available | 0.001953125 | 0.0000002103 | none | PASS |
+| BF16 | E4M3FN | available | 0.0000076294 | 0.000000000233 | none | PASS |
+| FP16 | E5M2 | available | 0.00390625 | 0.0000005677 | none | PASS |
+| BF16 | E5M2 | available | 0.0009765625 | 0.00000003167 | none | PASS |
+
+All outputs had shape `[64, 512]`, the expected activation dtype, and finite values.
+
+#### Non-unit per-output-channel scale test: M=64, K=2048, N=512
+
+- Bias: omitted (`None`).
+- Scales: independent FP32 values per output channel, generated in the approximate range 0.1–1.0.
+- Reference: CPU FP32 matrix multiplication using the actual FP8 weights multiplied by their corresponding per-channel scales.
+
+| Activation dtype | Weight dtype | Primitive | Max abs. error | Mean abs. error | NaN / Inf | Result |
+|---|---|---|---:|---:|---|---|
+| FP16 | E4M3FN | available | 0.001953125 | 0.0000003974 | none | PASS |
+| BF16 | E4M3FN | available | 0.015625 | 0.0000008123 | none | PASS |
+| FP16 | E5M2 | available | 0.00390625 | 0.0000004752 | none | PASS |
+| BF16 | E5M2 | available | 0.0078125 | 0.0000005044 | none | PASS |
+
+All outputs had shape `[64, 512]`, the expected activation dtype, and finite values. The BF16/E4M3FN case had a maximum absolute difference of 0.015625 but a mean absolute difference below 1e-6; this is recorded as a measured difference, not an exact match.
+
+**Current conclusion:** on this physical Arc B570 and the stated wheel/runtime stack, the oneDNN FP8 W8A16 GEMM path successfully created and executed primitives for all four activation/weight dtype combinations at the tested shapes. Both bias-present and bias-omitted calls passed; non-unit per-output-channel scales also passed the finite-output and CPU-reference comparisons. No primitive failures were recorded in the reported cache statistics.
+
+This does not establish support for arbitrary shapes, all layouts, extreme scale values, performance, or end-to-end ComfyUI integration. The implementation's reported shape precondition must be respected; the `K=256` probe was rejected before primitive creation.
