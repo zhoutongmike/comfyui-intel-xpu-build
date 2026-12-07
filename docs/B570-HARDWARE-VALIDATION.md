@@ -327,3 +327,38 @@ A further dense test set every weight element to either the positive or negative
 All weight tensors had a 100% non-zero ratio, and no weight or output NaN/Inf was observed. All four calls returned the expected output shape and dtype.
 
 **Interpretation limit:** signs were randomized, so positive and negative products partially cancel. This demonstrates successful dense execution with maximum-finite FP8 weight magnitudes for these inputs; it does not test the worst-case same-sign accumulation or prove that output overflow handling is correct. A separate controlled accumulation-boundary test remains planned.
+
+
+#### Dense same-sign accumulation and FP16 output overflow boundary
+
+A controlled accumulation stress test used M=64, K=2048, N=512, dense E5M2 weights set uniformly to the positive maximum finite value (57344), per-output-channel scales of 1.0, and no bias. Every activation element was also positive and constant within each test, eliminating cancellation from mixed signs. FP16 and BF16 activations were tested.
+
+For the initial sweep, the activation levels were 0.0001, 0.00025, 0.0005, 0.00075, and 0.001. The reference was calculated from the actual stored activation scalar in FP64, multiplied by K and the FP8 weight value, then converted to the activation/output dtype.
+
+| Activation dtype | Input level | FP64 reference | Reference cast | Actual output | NaN / Inf | Result |
+|---|---:|---:|---:|---:|---|---|
+| FP16 | 0.0001 | 11746 | 11744 | 11744 | none | PASS |
+| FP16 | 0.00025 | 29372 | 29376 | 29376 | none | PASS |
+| FP16 | 0.0005 | 58744 | 58752 | 58752 | none | PASS |
+| FP16 | 0.00075 | 88088 | Inf | Inf | 32768 Inf, no NaN | PASS |
+| FP16 | 0.001 | 117488 | Inf | Inf | 32768 Inf, no NaN | PASS |
+| BF16 | 0.0001 | 11760 | 11776 | 11776 | none | PASS |
+| BF16 | 0.00025 | 29344 | 29312 | 29312 | none | PASS |
+| BF16 | 0.0005 | 58688 | 58624 | 58624 | none | PASS |
+| BF16 | 0.00075 | 88256 | 88064 | 88064 | none | PASS |
+| BF16 | 0.001 | 117376 | 117248 | 117248 | none | PASS |
+
+All finite outputs exactly matched the reference after conversion to the activation dtype. FP16 overflowed only where the reference conversion also produced Inf; BF16 remained finite for all tested levels.
+
+A follow-up boundary probe tested two adjacent FP16 input values around the output conversion overflow threshold:
+
+| Activation dtype | Actual stored input | FP64 reference | Reference cast | Actual output | NaN / Inf | Result |
+|---|---:|---:|---:|---:|---|---|
+| FP16 | 0.0005574226379394531 | 65464 | 65472 | 65472 | none | PASS |
+| FP16 | 0.0005578994750976562 | 65520 | Inf | Inf | 32768 Inf, no NaN | PASS |
+| BF16 | 0.00055694580078125 | 65408 | 65536 | 65536 | none | PASS |
+| BF16 | 0.00055694580078125 | 65408 | 65536 | 65536 | none | PASS |
+
+The two requested decimal values in the BF16 probe both rounded to the same stored BF16 input value (0.00055694580078125); therefore, these are duplicate BF16 input cases, not two distinct BF16 boundary points.
+
+**Interpretation:** for this shape and controlled all-positive E5M2 maximum-weight pattern, the oneDNN FP8 GEMM output agrees with the independent FP64 reference after conversion to FP16/BF16. The FP16 result remains finite at the lower probe and becomes Inf at the next tested representable input, exactly where the reference conversion does. BF16 remains finite and returns 65536 at the corresponding tested input. These are output-dtype conversion observations under a deliberately constructed stress pattern; they do not establish behavior for every shape or every accumulation pattern.
