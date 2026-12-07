@@ -32,7 +32,6 @@ jobs:
       INTEL_DLE_URL: "https://registrationcenter-download.intel.com/akdlm/IRC_NAS/fb0535f3-9be5-4426-9283-d79009e0851e/intel-deep-learning-essentials-2026.1.0.196_offline.exe"
       INTEL_DLE_INSTALLER: "intel-deep-learning-essentials-2026.1.0.196_offline.exe"
       INTEL_ONEAPI_VERSION: "2026.1"
-      ONEDNN_TAG: "v3.12.3"
       ONEDNN_COMMIT: "6db5f1ba860ca8f65c3f65c4498ad867e9642447"
       OMNI_SOURCE_COMMIT: "3f107f5a1ef18596d525ae37357db30ede235179"
 
@@ -53,7 +52,6 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           architecture: x64
-          cache: pip
 
       - name: Install matching PyTorch XPU build
         shell: pwsh
@@ -102,21 +100,20 @@ jobs:
           BUILD_ROOT: ${{ runner.temp }}\omni-build
           TORCH_VERSION: ${{ env.TORCH_VERSION }}
           INTEL_ONEAPI_VERSION: ${{ env.INTEL_ONEAPI_VERSION }}
-          ONEDNN_TAG: ${{ env.ONEDNN_TAG }}
           ONEDNN_COMMIT: ${{ env.ONEDNN_COMMIT }}
           OMNI_SOURCE_COMMIT: ${{ env.OMNI_SOURCE_COMMIT }}
         run: |
           @echo on
+          for /f "delims=" %%I in ('python -c "import sys; print(sys.prefix)"') do set "PYTHON_ROOT=%%I"
           set "ONEAPI_ROOT=C:\Program Files (x86)\Intel\oneAPI"
           set "COMPILER_ROOT=%ONEAPI_ROOT%\compiler\%INTEL_ONEAPI_VERSION%"
           set "DNNLROOT=%BUILD_ROOT%\onednn-install"
           set "OMNI_ROOT=%BUILD_ROOT%\llm-scaler\omni"
           set "KERNEL_ROOT=%OMNI_ROOT%\omni_xpu_kernel"
-          set "TORCH_LIB=%pythonLocation%\Lib\site-packages\torch\lib"
-          set "PYTHON_LIB=%pythonLocation%\Lib\site-packages"
-          set "PATH=%COMPILER_ROOT%\bin;%COMPILER_ROOT%\bin\compiler;%ONEAPI_ROOT%\ocloc\%INTEL_ONEAPI_VERSION%\bin;%pythonLocation%\Library\bin;%TORCH_LIB%;%DNNLROOT%\bin;%PATH%"
-          call "%COMPILER_ROOT%\env\vars.bat" intel64
-          if errorlevel 1 exit /b 1
+          set "TORCH_LIB=%PYTHON_ROOT%\Lib\site-packages\torch\lib"
+          set "PATH=%COMPILER_ROOT%\bin;%COMPILER_ROOT%\bin\compiler;%ONEAPI_ROOT%\ocloc\%INTEL_ONEAPI_VERSION%\bin;%PYTHON_ROOT%\Library\bin;%TORCH_LIB%;%DNNLROOT%\bin;%PATH%"
+          set "INCLUDE=%COMPILER_ROOT%\include;%COMPILER_ROOT%\include\sycl;%INCLUDE%"
+          set "LIB=%COMPILER_ROOT%\lib;%COMPILER_ROOT%\opt\compiler\lib;%TORCH_LIB%;%DNNLROOT%\lib;%LIB%"
           where cl
           where icx
           where llvm-foreach
@@ -164,7 +161,6 @@ jobs:
           cmake --install "%BUILD_ROOT%\onednn-build"
           if errorlevel 1 exit /b 1
 
-          set "DNNLROOT=%DNNLROOT%"
           set "ONEDNN_LICENSE_DIR=%DNNLROOT%\share\doc\dnnl"
           set "OMNI_XPU_DEVICE=bmg"
           set "OMNI_XPU_REQUIRE_CUTE=0"
