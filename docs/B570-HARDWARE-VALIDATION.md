@@ -153,7 +153,7 @@ A follow-up RNG behavior test used shape `[16, 1024]` (16,384 elements) for each
 | FP16 → E4M3FN | yes | 5,421 / 16,384 | 33.09% | 4,048 | 0.2421875 | 0.125 |
 | BF16 → E4M3FN | yes | 5,388 / 16,384 | 32.88% | 4,062 | 0.234375 | 0.125 |
 | FP16 → E5M2 | yes | 5,441 / 16,384 | 33.21% | 4,064 | 0.6484375 | 0.3515625 |
-| BF16 → E5M2 | yes | 5,495 / 16,384 | 33.54% | 4,149 | 33.54% | 0.46875 | 0.3125 |
+| BF16 → E5M2 | yes | 5,495 / 16,384 | 33.54% | 4,149 | 0.46875 | 0.3125 |
 
 **Result:** reproducibility and RNG sensitivity both PASS for all four combinations. Identical input plus identical RNG produced bitwise-identical FP32-converted outputs; changing the RNG changed roughly one third of the output elements. The stochastic outputs also differed from deterministic quantization as expected.
 
