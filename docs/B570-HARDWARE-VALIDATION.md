@@ -259,3 +259,71 @@ All outputs had shape `[64, 512]`, the expected activation dtype, and finite val
 **Current conclusion:** on this physical Arc B570 and the stated wheel/runtime stack, the oneDNN FP8 W8A16 GEMM path successfully created and executed primitives for all four activation/weight dtype combinations at the tested shapes. Both bias-present and bias-omitted calls passed; non-unit per-output-channel scales also passed the finite-output and CPU-reference comparisons. No primitive failures were recorded in the reported cache statistics.
 
 This does not establish support for arbitrary shapes, all layouts, extreme scale values, performance, or end-to-end ComfyUI integration. The implementation's reported shape precondition must be respected; the `K=256` probe was rejected before primitive creation.
+
+
+#### Expanded per-channel scale range: approximately 0.1–4.0
+
+A further no-bias test used M=64, K=2048, N=512, with independent FP32 scales per output channel spanning approximately 0.1–4.0. The reference used CPU FP64 matrix multiplication with the actual FP8 weights and scales, then cast to the activation dtype.
+
+| Activation dtype | Weight dtype | Observed scale range | Max abs. error | Mean abs. error | Different elements | NaN / Inf | Result |
+|---|---|---:|---:|---:|---:|---|---|
+| FP16 | E4M3FN | 0.1150–3.9677 | 0.015625 | 0.0000015120 | 22 / 32768 | none | PASS |
+| FP16 | E5M2 | 0.1019–3.9987 | 0.0078125 | 0.0000005372 | 20 / 32768 | none | PASS |
+| BF16 | E4M3FN | 0.1003–3.9947 | 0.00048828125 | 0.00000001583 | 2 / 32768 | none | PASS |
+| BF16 | E5M2 | 0.1087–3.9981 | 0.0000152588 | 0.000000000597 | 3 / 32768 | none | PASS |
+
+All four calls returned [64, 512] outputs in the activation dtype. No NaN or Inf was observed. These results extend the tested scale range; they do not establish behavior for arbitrary or extreme scales.
+
+#### Bias combined with non-unit per-channel scales
+
+A test combined optional bias with independent per-output-channel FP32 scales in approximately the range 0.1–4.0, using M=64, K=2048, N=512. Bias was generated in the same dtype as the activation. The reference used CPU FP64 for the scaled matrix multiplication and bias addition, followed by conversion to the activation dtype.
+
+| Activation dtype | Weight dtype | Observed scale range | Max abs. error | Mean abs. error | Different elements | NaN / Inf | Result |
+|---|---|---:|---:|---:|---:|---|---|
+| FP16 | E4M3FN | 0.1074–3.9915 | 0.0078125 | 0.0000003057 | 21 / 32768 | none | PASS |
+| FP16 | E5M2 | 0.1018–3.9940 | 0.015625 | 0.0000009236 | 18 / 32768 | none | PASS |
+| BF16 | E4M3FN | 0.1065–3.9896 | 0 | 0 | 0 / 32768 | none | PASS |
+| BF16 | E5M2 | 0.1054–3.9974 | 0.03125 | 0.0000011921 | 2 / 32768 | none | PASS |
+
+**API constraint observed:** the native call rejects a bias whose dtype differs from the activation dtype (RuntimeError: bias dtype must match x dtype). An initial FP16-input test using FP32 bias stopped at this validation error; after casting bias to FP16 (and using BF16 bias for BF16 input), all four combinations passed. This is an argument validation requirement, not a GPU capability failure.
+
+#### FP8 weight value-boundary test (sparse)
+
+A sparse boundary test used M=64, K=2048, N=512, scale=1, no bias, and one non-zero weight per output channel. The tested values included zero, positive/negative minimum subnormal, minimum normal, ±1, ±half maximum finite, and ±maximum finite for each FP8 format.
+
+| Activation dtype | Weight dtype | Maximum finite weight magnitude | Output max abs. | Max / mean abs. error vs CPU FP64 reference cast to activation dtype | NaN / Inf | Result |
+|---|---|---:|---:|---:|---|---|
+| FP16 | E4M3FN | 448 | 419.0 | 0 / 0 | none | PASS |
+| FP16 | E5M2 | 57344 | 61056.0 | 0 / 0 | none | PASS |
+| BF16 | E4M3FN | 448 | 412.0 | 0 / 0 | none | PASS |
+| BF16 | E5M2 | 57344 | 50688.0 | 0 / 0 | none | PASS |
+
+The FP8 weight tensors contained no NaN or Inf after conversion. All outputs were finite and exactly matched the stated casted CPU FP64 reference for this sparse pattern. This is a sparse value-boundary test, not a dense worst-case accumulation test.
+
+#### Dense medium-to-high-magnitude FP8 weights
+
+A dense test used all non-zero weights, M=64, K=2048, N=512, no bias, scale=1. Weight magnitudes were randomly distributed between 50% and 90% of the corresponding FP8 maximum finite value, with random signs. Input amplitudes were scaled down (0.01 for E4M3FN and 0.0005 for E5M2) to keep outputs in range. The reference used CPU FP64 matrix multiplication and cast to the activation dtype.
+
+| Activation dtype | Weight dtype | Observed weight range | Output max abs. | Max abs. error | Mean abs. error | Different elements | NaN / Inf | Result |
+|---|---|---:|---:|---:|---:|---:|---|---|
+| FP16 | E4M3FN | -416 to 416 | 545.0 | 0.125 | 0.0000111461 | 17 / 32768 | none | PASS |
+| FP16 | E5M2 | -49152 to 49152 | 4058.0 | 0 | 0 | 0 / 32768 | none | PASS |
+| BF16 | E4M3FN | -416 to 416 | 596.0 | 0.0625 | 0.00000190735 | 1 / 32768 | none | PASS |
+| BF16 | E5M2 | -49152 to 49152 | 4000.0 | 0.0000610352 | 0.000000001863 | 1 / 32768 | none | PASS |
+
+The weight non-zero ratio was 100% in all cases. All four outputs were finite and had the expected shape and dtype. The non-zero differences were sparse; the table reports measured differences rather than exact matches.
+
+#### Dense maximum-finite FP8 weights
+
+A further dense test set every weight element to either the positive or negative maximum finite value of its FP8 format, with random signs. It used M=64, K=2048, N=512, scale=1, no bias, and reduced input amplitudes (0.01 for E4M3FN and 0.0005 for E5M2). The reference used CPU FP64 matrix multiplication and cast to the activation dtype.
+
+| Activation dtype | Weight dtype | Weight values | Output max abs. | Max abs. error | Mean abs. error | Different elements | NaN / Inf | Result |
+|---|---|---|---:|---:|---:|---:|---|---|
+| FP16 | E4M3FN | ±448 | 910.0 | 0.0625 | 0.00000907364 | 22 / 32768 | none | PASS |
+| FP16 | E5M2 | ±57344 | 5532.0 | 0 | 0 | 0 / 32768 | none | PASS |
+| BF16 | E4M3FN | ±448 | 900.0 | 0 | 0 | 0 / 32768 | none | PASS |
+| BF16 | E5M2 | ±57344 | 5376.0 | 0.00390625 | 0.000000178814 | 2 / 32768 | none | PASS |
+
+All weight tensors had a 100% non-zero ratio, and no weight or output NaN/Inf was observed. All four calls returned the expected output shape and dtype.
+
+**Interpretation limit:** signs were randomized, so positive and negative products partially cancel. This demonstrates successful dense execution with maximum-finite FP8 weight magnitudes for these inputs; it does not test the worst-case same-sign accumulation or prove that output overflow handling is correct. A separate controlled accumulation-boundary test remains planned.
