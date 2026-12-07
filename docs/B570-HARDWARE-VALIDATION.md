@@ -1,6 +1,6 @@
 # Intel Arc B570 hardware validation log
 
-**Status:** ongoing; this document records only tests actually run on physical hardware.  
+**Status:** representative operator-level validation completed; ComfyUI integration is the next phase. This document records only tests actually run on physical hardware.  
 **Last updated:** 2026-12-08  
 **Test scope:** native `omni_xpu_kernel` wheel smoke and numerical checks. This is not a claim that all OmniXPU operators or the full ComfyUI integration are supported.
 
@@ -179,26 +179,36 @@ Established for the tested wheel and test inputs:
 - The tested FP8 quantize/dequantize cases agree with the direct FP8-cast reference for FP16/BF16 inputs and E4M3FN/E5M2 outputs.
 - FP8 stochastic rounding executes for all four dtype combinations; same-RNG reproducibility and different-RNG sensitivity passed.
 - The oneDNN FP8 W8A16 GEMM path executes for FP16/BF16 activations and E4M3FN/E5M2 weights at the tested shapes, with and without bias, and with non-unit per-output-channel scales.
+- A final contiguous FP8 GEMM M sweep passed for M=1, 2, 4, 8, 16, 32, and 64 at K=2048, N=128, across all four FP16/BF16 × E4M3FN/E5M2 combinations.
+- The final layout probes established explicit interface constraints: activation and weight tensors must be contiguous, and the tested GEMM entry point requires a 2D activation tensor `[M, K]`.
 
 Not established:
 
-- Compatibility of every exported native operator, shape, dtype, or layout.
-- Performance, stability under long workloads, or memory-pressure behavior.
+- Compatibility of every exported native operator, shape, dtype, or layout. In particular, non-contiguous inputs/weights and 3D activations are rejected by the tested FP8 GEMM entry point.
+- Performance, stability under long workloads, or memory-pressure behavior. These will be observed during ordinary ComfyUI use rather than claimed from the current operator tests.
 - B570-specific optimization; the runtime currently reports a generic BMG experimental fallback and disallows performance claims.
 - CUTE / FMHA support (CUTE was excluded from this build).
 - Integration with `comfy_kitchen`, AIMDO, `ComfyUI-OmniXPU`, or any end-to-end ComfyUI workflow.
 - Compatibility with other Battlemage GPUs or other driver/runtime versions.
 
-## 6. Next planned checks
+## 6. Remaining work and next phase
 
-Not yet run as of this update:
+The representative standalone operator-validation phase is now considered complete for the current project milestone. Testing every exported operator, shape, dtype, and layout is out of scope.
 
-- Statistical validation of FP8 stochastic rounding (bias and error distribution), larger FP8 shapes, and edge cases.
-- Further FP8 GEMM shape, layout, scale-range, and edge-case testing; current results cover only the specific dimensions and scale ranges recorded above.
-- Broader shapes, edge cases, and additional operator families.
-- End-to-end ComfyUI integration tests.
+Not tested or not established (explicitly not a pass):
 
-Test reports should be appended only after the corresponding command has actually run. A build or import success must not be presented as an operator runtime pass.
+- Statistical unbiasedness and long-run RNG quality of FP8 stochastic rounding.
+- Non-contiguous FP8 GEMM tensors: the tested API explicitly rejects non-contiguous activation and weight tensors with contiguity errors. No automatic internal copy/contiguous conversion was verified.
+- 3D or higher-rank activation input to `try_onednn_w8a16_fp8`: the tested entry point explicitly requires a 2D `[M, K]` activation. Flattening/batching must be handled by the caller if needed; this behavior was not tested as an integrated workflow.
+- FP8 GEMM shapes outside the recorded M sweep and previously recorded K/N combinations, including larger K, other N values, and all possible boundary conditions.
+- Other native operator families (for example attention/FMHA, RoPE, softmax, and operators not yet shown to be required by the target ComfyUI integration).
+- CUTE / FMHA support; CUTE was excluded from this build.
+- Long-duration workload stability, repeated workflow reliability, memory-pressure behavior, and comparative performance.
+- End-to-end integration with `comfy_kitchen`, AIMDO, `ComfyUI-OmniXPU`, or a complete ComfyUI workflow.
+
+Next phase: investigate the actual dependency and dispatch path of the ComfyUI integration components, then validate a real workflow on the B570. Stability and performance observations will primarily come from normal use: retain logs for errors, note representative workflow/model/settings and generation time, and observe VRAM/system RAM behavior. Dedicated stress scripts are not currently planned; targeted reproduction can be added if a real issue appears.
+
+A build or import success must not be presented as an operator runtime pass. Unsupported layouts/ranks above are interface constraints observed in this test, not evidence of a B570 hardware failure.
 
 
 ### 3.8 FP8 GEMM (oneDNN W8A16)
@@ -362,3 +372,60 @@ A follow-up boundary probe tested two adjacent FP16 input values around the outp
 The two requested decimal values in the BF16 probe both rounded to the same stored BF16 input value (0.00055694580078125); therefore, these are duplicate BF16 input cases, not two distinct BF16 boundary points.
 
 **Interpretation:** for this shape and controlled all-positive E5M2 maximum-weight pattern, the oneDNN FP8 GEMM output agrees with the independent FP64 reference after conversion to FP16/BF16. The FP16 result remains finite at the lower probe and becomes Inf at the next tested representable input, exactly where the reference conversion does. BF16 remains finite and returns 65536 at the corresponding tested input. These are output-dtype conversion observations under a deliberately constructed stress pattern; they do not establish behavior for every shape or every accumulation pattern.
+
+
+#### Final representative shape and layout validation
+
+The final standalone FP8 GEMM test used `linear.try_onednn_w8a16_fp8` on the physical B570 with K=2048 and N=128 for the M sweep. All calls used contiguous activation and weight tensors, per-channel FP32 scales equal to 1, and no bias. The four combinations were FP16/BF16 activations with E4M3FN/E5M2 weights.
+
+**A. Contiguous M sweep**
+
+| M | FP16 / E4M3FN | FP16 / E5M2 | BF16 / E4M3FN | BF16 / E5M2 |
+|---:|---|---|---|---|
+| 1 | PASS | PASS | PASS | PASS |
+| 2 | PASS | PASS | PASS | PASS |
+| 4 | PASS | PASS | PASS | PASS |
+| 8 | PASS | PASS | PASS | PASS |
+| 16 | PASS | PASS | PASS | PASS |
+| 32 | PASS | PASS | PASS | PASS |
+| 64 | PASS | PASS | PASS | PASS |
+
+All 28 calls returned the expected `[M, 128]` shape and activation dtype. All outputs were finite (no NaN/Inf). The largest observed absolute difference from the CPU FP64 reference, converted to the activation dtype, was 0.015625 (FP16/E4M3FN at M=8); other non-exact cases had small, sparse differences. Zero error was observed for all BF16 combinations in this sweep. These are per-sample numerical observations, not a universal error bound.
+
+Cache statistics after the sweep and layout probes:
+- Success cache: 28 misses, size 28, 0 hits.
+- Failure cache: 0 failures, 0 negative hits, size 0.
+
+No call returned `None` in the tested sweep.
+
+**B. Non-contiguous activation**
+
+The activation was created as a sliced view with shape `[64, 2048]`, stride `(4096, 2)`. All four dtype combinations were rejected with:
+
+```text
+RuntimeError: x must be contiguous
+```
+
+**Result:** the tested FP8 GEMM entry point requires contiguous activation input. This is an explicit API/layout restriction observed at runtime, not a B570 hardware failure. Whether an upstream caller makes the tensor contiguous before dispatch was not tested here.
+
+**C. Non-contiguous FP8 weight**
+
+The FP8 weight was created as a sliced view with shape `[128, 2048]`, stride `(4096, 2)`. All four dtype combinations were rejected with:
+
+```text
+RuntimeError: weight must be contiguous
+```
+
+**Result:** the tested entry point requires contiguous FP8 weights. Whether an upstream caller materializes a contiguous weight before dispatch was not tested here.
+
+**D. Three-dimensional activation**
+
+A contiguous activation with shape `[4, 16, 2048]` was passed directly. All four dtype combinations were rejected with:
+
+```text
+RuntimeError: x must be 2D [M, K]
+```
+
+**Result:** this entry point accepts a 2D activation matrix, not an arbitrary `[..., K]` tensor as its Python doc summary might suggest. Flattening batch dimensions to `[M, K]` may be possible at the caller level, but was not part of this direct API test and is not claimed as verified.
+
+**Final operator-level conclusion:** the representative FP8 GEMM validation is complete for this milestone. Contiguous 2D activation matrices passed the tested M range (1–64) for all four dtype combinations at K=2048/N=128. Non-contiguous activation, non-contiguous weights, and direct 3D activation were explicitly rejected by the API. These limitations will be checked against the actual ComfyUI integration call path rather than expanding standalone tests speculatively.
