@@ -30,6 +30,18 @@ that changes the workflow also starts a build.
 The resulting artifact is named `omni-xpu-kernel-windows-bmg`. It contains the
 wheel, SHA256 manifest, build metadata, and a wheel file listing.
 
+## Runtime validation
+
+The Windows BMG wheel and Kitchen XPU provider have now been exercised on an
+actual Intel Arc B570. The Kitchen provider was also loaded inside an isolated
+ComfyUI 0.47.0 process, where the XPU backend was selected and an FP16 Linear
+operator executed successfully.
+
+See [B570 runtime validation](docs/b570-runtime-validation.md) for the tested
+stack, artifact hashes, operator-level numerical results, ComfyUI startup
+evidence, warnings, and remaining limitations. This is **not yet an
+end-to-end model inference result**.
+
 ## Important limitations
 
 - GitHub-hosted runners have no Intel Arc GPU. CI can compile and inspect the
