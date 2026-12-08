@@ -32,15 +32,27 @@ wheel, SHA256 manifest, build metadata, and a wheel file listing.
 
 ## Runtime validation
 
-The Windows BMG wheel and Kitchen XPU provider have now been exercised on an
-actual Intel Arc B570. The Kitchen provider was also loaded inside an isolated
-ComfyUI 0.47.0 process, where the XPU backend was selected and an FP16 Linear
-operator executed successfully.
+The Windows BMG wheel and matching Kitchen XPU provider have now been exercised
+on an actual Intel Arc B570 in an isolated ComfyUI 0.47.0 environment.
 
-See [B570 runtime validation](docs/b570-runtime-validation.md) for the tested
-stack, artifact hashes, operator-level numerical results, ComfyUI startup
-evidence, warnings, and remaining limitations. This is **not yet an
-end-to-end model inference result**.
+- Independent Kitchen XPU operator tests passed for the tested FP16 Linear,
+  INT8 matrix multiplication, and prequantized INT8 Linear cases.
+- ComfyUI started successfully with the Kitchen XPU provider available.
+- The Z-Image Turbo INT8 workflow completed end-to-end twice at 1024 × 1024
+  with 8 sampling steps.
+- A DEBUG log from the second run shows Kitchen selecting its XPU provider for
+  INT8 ConvRoT weight dequantization and RMS/RoPE during sampling.
+- Source inspection traces these provider implementations through OmniXPU
+  Python wrappers and C++ bindings to native SYCL/ESIMD implementation files.
+
+See [B570 runtime validation](docs/b570-runtime-validation.md) for the exact
+software stack, wheel hashes, workflow configuration, run results, dispatch
+evidence, native source trace, warnings, and remaining limitations.
+
+**Scope:** this demonstrates that the B570 can run ComfyUI and complete this
+specific Z-Image Turbo INT8 workflow with the pinned stack. It is not a claim
+of complete ComfyUI compatibility, B570-specific performance tuning, or
+vendor certification.
 
 ## Important limitations
 
@@ -49,11 +61,16 @@ end-to-end model inference result**.
 - The first build deliberately excludes the CUTE FMHA extension. It is not a
   complete OmniXPU/ComfyUI deployment and does not include Kitchen/AIMDO
   providers or the ComfyUI adapter.
-- A successful build must still be installed with `pip install --no-deps` in
-  a separate test environment using the matching Torch XPU stack, then tested
-  on the actual B570.
-- Do not install this wheel into the existing production ComfyUI environment
-  before the isolated install and smoke tests pass.
+- The validated runtime uses the matching `comfy-kitchen` 0.2.41 and
+  `comfy-kitchen-xpu-runtime` 0.2.41 pair. Do not upgrade one independently.
+- The B570 was identified with `generic-bmg` / `generic-bmg-v1` and
+  `experimental-fallback`; the runtime reported `performance_claim=false`.
+  No B570-specific performance claim is made.
+- Other model families, custom nodes, optional adapter patches, AIMDO XPU,
+  DynamicVRAM, long-run stability, and comparative performance remain
+  unvalidated.
+- Do not install experimental artifacts into the existing production ComfyUI
+  environment before testing them in a separate environment.
 
 ## Upstream references
 
