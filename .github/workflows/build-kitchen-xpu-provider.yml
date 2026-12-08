@@ -1,0 +1,220 @@
+name: Build Kitchen XPU provider wheels
+
+on:
+  workflow_dispatch:
+    inputs:
+      kitchen_commit:
+        description: Exact comfy-kitchen-xpu source commit (40-character SHA)
+        required: true
+        default: "f0c819df483e7db89da8535b1e0d6e2f80eb91fa"
+        type: string
+      torch_version:
+        description: Exact PyTorch XPU version recorded in provider metadata
+        required: true
+        default: "2.14.1+xpu"
+        type: string
+      xpu_target:
+        description: Intel XPU target recorded in provider metadata
+        required: true
+        default: "bmg"
+        type: choice
+        options:
+          - bmg
+          - ptl-h
+          - dg2
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kitchen-xpu-provider-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Kitchen and XPU provider wheels (Windows x64)
+    runs-on: windows-2025
+    timeout-minutes: 30
+
+    env:
+      KITCHEN_REPOSITORY: https://github.com/xiangyuT/comfy-kitchen-xpu.git
+      KITCHEN_COMMIT: ${{ inputs.kitchen_commit }}
+      TORCH_VERSION: ${{ inputs.torch_version }}
+      XPU_TARGET: ${{ inputs.xpu_target }}
+      KITCHEN_VERSION: "0.2.41"
+      PYTHON_VERSION: "3.13.14"
+
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          architecture: x64
+
+      - name: Validate build inputs
+        shell: pwsh
+        run: |
+          if ($env:KITCHEN_COMMIT -notmatch '^[0-9a-f]{40}$') {
+            throw "kitchen_commit must be a lowercase 40-character Git SHA"
+          }
+          if ($env:TORCH_VERSION -notmatch '^\d+\.\d+\.\d+\+xpu$') {
+            throw "torch_version must be an exact XPU build version ending in +xpu"
+          }
+          if ($env:XPU_TARGET -notin @("bmg", "ptl-h", "dg2")) {
+            throw "Unsupported XPU target: $env:XPU_TARGET"
+          }
+          Write-Host "Kitchen commit: $env:KITCHEN_COMMIT"
+          Write-Host "Torch manifest target: $env:TORCH_VERSION"
+          Write-Host "XPU target: $env:XPU_TARGET"
+
+      - name: Install isolated build tools
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python --version
+          python -m pip show setuptools wheel
+
+      - name: Checkout pinned Kitchen source
+        shell: pwsh
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP "comfy-kitchen-xpu"
+          git clone --filter=blob:none --no-checkout $env:KITCHEN_REPOSITORY $source
+          if ($LASTEXITCODE -ne 0) { throw "Kitchen repository clone failed" }
+          git -C $source fetch --depth 1 origin $env:KITCHEN_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch requested Kitchen commit" }
+          git -C $source checkout --detach $env:KITCHEN_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out requested Kitchen commit" }
+
+          $actual = (git -C $source rev-parse HEAD).Trim()
+          if ($actual -ne $env:KITCHEN_COMMIT) {
+            throw "Checked-out commit does not match requested commit"
+          }
+
+          $versionLine = Select-String -Path (Join-Path $source "pyproject.toml") -Pattern '^version\s*=\s*"([^"]+)"'
+          if (-not $versionLine -or $versionLine.Matches[0].Groups[1].Value -ne $env:KITCHEN_VERSION) {
+            throw "Source version is not the expected Kitchen version $env:KITCHEN_VERSION"
+          }
+          "KITCHEN_SOURCE=$source" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          git -C $source log -1 --oneline
+
+      - name: Build canonical Kitchen wheel
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "kitchen-wheel"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          python -m pip wheel "$env:KITCHEN_SOURCE" --wheel-dir $out --no-deps --no-build-isolation
+          if ($LASTEXITCODE -ne 0) { throw "Kitchen wheel build failed" }
+
+          $wheel = Get-ChildItem $out -Filter "comfy_kitchen-$env:KITCHEN_VERSION-py3-none-any.whl"
+          if (@($wheel).Count -ne 1) {
+            throw "Expected exactly one pure-Python Kitchen wheel"
+          }
+          "KITCHEN_WHEEL=$($wheel.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Built: $($wheel.FullName)"
+
+      - name: Build co-installable XPU provider wheel
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "kitchen-artifacts"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item -LiteralPath $env:KITCHEN_WHEEL -Destination $out
+
+          $builder = Join-Path $env:KITCHEN_SOURCE "packaging\xpu_runtime_provider\build_wheel.py"
+          python $builder --source-wheel $env:KITCHEN_WHEEL --output-dir $out --source-revision $env:KITCHEN_COMMIT --torch-version $env:TORCH_VERSION --xpu-target $env:XPU_TARGET
+          if ($LASTEXITCODE -ne 0) { throw "Kitchen XPU provider wheel build failed" }
+
+          "KITCHEN_ARTIFACTS=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Get-ChildItem $out | Format-Table Name, Length
+
+      - name: Validate wheels and write build manifest
+        shell: pwsh
+        run: |
+          @'
+          import hashlib
+          import json
+          import os
+          import zipfile
+          from email.parser import Parser
+          from pathlib import Path
+
+          out = Path(os.environ["KITCHEN_ARTIFACTS"])
+          kitchen_path = out / f"comfy_kitchen-{os.environ['KITCHEN_VERSION']}-py3-none-any.whl"
+          provider_path = out / f"comfy_kitchen_xpu_runtime-{os.environ['KITCHEN_VERSION']}-py3-none-any.whl"
+
+          def sha256(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+          def read_metadata(path):
+              with zipfile.ZipFile(path) as archive:
+                  matches = [n for n in archive.namelist() if n.endswith(".dist-info/METADATA")]
+                  assert len(matches) == 1, (path.name, matches)
+                  return Parser().parsestr(archive.read(matches[0]).decode("utf-8"))
+
+          kitchen_meta = read_metadata(kitchen_path)
+          assert kitchen_meta["Name"].lower().replace("_", "-") == "comfy-kitchen"
+          assert kitchen_meta["Version"] == os.environ["KITCHEN_VERSION"]
+
+          with zipfile.ZipFile(provider_path) as archive:
+              names = archive.namelist()
+              manifest_names = [n for n in names if n == "comfy_kitchen_xpu_runtime/provider.json"]
+              assert len(manifest_names) == 1, manifest_names
+              manifest = json.loads(archive.read(manifest_names[0]))
+              provider_meta = read_metadata(provider_path)
+
+              assert provider_meta["Name"].lower().replace("_", "-") == "comfy-kitchen-xpu-runtime"
+              assert provider_meta["Version"] == os.environ["KITCHEN_VERSION"]
+              assert manifest["source"]["revision"] == os.environ["KITCHEN_COMMIT"]
+              assert manifest["source"]["wheel_sha256"] == sha256(kitchen_path)
+              assert manifest["source"]["version"] == os.environ["KITCHEN_VERSION"]
+              assert manifest["runtime"]["torch_version"] == os.environ["TORCH_VERSION"]
+              assert manifest["runtime"]["torch_build"] == "xpu"
+              assert os.environ["XPU_TARGET"] in manifest["runtime"]["xpu_targets"]
+              assert "win32" in manifest["runtime"]["platforms"]
+
+              for member, expected in manifest["vendored_files"].items():
+                  actual = hashlib.sha256(archive.read(member)).hexdigest()
+                  assert actual == expected, f"Vendored hash mismatch: {member}"
+
+              (out / "provider-manifest.json").write_text(
+                  json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                  encoding="utf-8",
+              )
+
+          metadata = {
+              "kitchen_repository": os.environ["KITCHEN_REPOSITORY"],
+              "kitchen_commit": os.environ["KITCHEN_COMMIT"],
+              "kitchen_version": os.environ["KITCHEN_VERSION"],
+              "python": os.environ["PYTHON_VERSION"] + " x64",
+              "runner": "windows-2025",
+              "torch_version_manifest_only": os.environ["TORCH_VERSION"],
+              "xpu_target_manifest_only": os.environ["XPU_TARGET"],
+              "hardware_validation": False,
+              "wheels": {
+                  kitchen_path.name: sha256(kitchen_path),
+                  provider_path.name: sha256(provider_path),
+              },
+              "notes": [
+                  "The provider builder records runtime eligibility metadata; it does not prove Torch ABI compatibility.",
+                  "GitHub-hosted runners do not validate execution on Intel Arc hardware.",
+                  "Install and test these wheels only in an isolated environment before considering deployment."
+              ],
+          }
+          (out / "build-metadata.json").write_text(
+              json.dumps(metadata, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          (out / "SHA256SUMS.txt").write_text(
+              "".join(f"{digest}  {name}\n" for name, digest in metadata["wheels"].items()),
+              encoding="utf-8",
+          )
+          print(json.dumps(metadata, indent=2))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw "Wheel/manifest validation failed" }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kitchen-xpu-provider-windows-${{ inputs.xpu_target }}
+          path: ${{ runner.temp }}\kitchen-artifacts\*
+          if-no-files-found: error
+          retention-days: 30
