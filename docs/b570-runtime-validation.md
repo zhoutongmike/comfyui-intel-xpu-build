@@ -1,7 +1,7 @@
 # Intel Arc B570 runtime validation
 
-**Validation date:** 2026-12-08  
-**Status:** Kitchen XPU provider and selected operators pass in an isolated Windows ComfyUI process. Full model inference has not yet been tested.
+**Validation date:** 2026-12-09  
+**Status:** End-to-end Z-Image Turbo INT8 inference passes in the tested isolated environment. This is a scoped compatibility result, not a claim that every ComfyUI model, node, or optional acceleration path is supported.
 
 ## Scope and safety boundary
 
@@ -9,9 +9,11 @@ All local runtime validation described here was performed in the disposable copy
 
 `C:\\ComfyUI-XPU-Compat-Kitchen`
 
-The original `C:\\ComfyUI` installation and the baseline copy `C:\\ComfyUI-XPU-Compat` were not modified. The test did not install the AIMDO XPU provider, replace PyTorch, enable the optional experimental adapter patches, load a model, or execute a workflow.
+The original `C:\\ComfyUI` installation and baseline copy `C:\\ComfyUI-XPU-Compat` were not modified. Model files were read from the original installation through the experiment's `extra_model_paths_b570_test.yaml`; the experiment used its own ComfyUI and Python environment.
 
 The Kitchen 0.2.42 installation in the disposable copy was backed up before replacing it with the matching 0.2.41 canonical package and XPU provider. The backup is under the local experiment's `_rollback/kitchen-0.2.42` directory.
+
+Optional ComfyUI-OmniXPU model-specific patches remained disabled. No AIMDO XPU provider was installed, and no optional patch flags were enabled as part of this validation.
 
 ## Runtime stack
 
@@ -22,7 +24,7 @@ The Kitchen 0.2.42 installation in the disposable copy was backed up before repl
 | PyTorch | 2.14.1+xpu |
 | torchvision | 0.29.1+xpu |
 | torchaudio | 2.11.0+xpu |
-| GPU | Intel Arc B570 |
+| GPU | Intel Arc B570, 10 GB |
 | ComfyUI | 0.47.0, commit `4ff9e8438fef74e5953a852e9ce22b738f0c837a` |
 | Intel llm-scaler adapter source | `3f107f5a1ef18596d525ae37357db30ede235179` |
 | OmniXPU kernel | `0.2.0b4+torch214.bmg` |
@@ -84,7 +86,7 @@ The rowwise quantization and prequantized linear stages were tested separately.
 - Using the same XPU-produced quantized activation and its scale, native prequantized INT8 Linear was compared with a CPU INT32-GEMM reference. For FP32, FP16, and BF16 output modes, maximum and mean absolute errors were 0 in both activation dtype test cases.
 - Result: **prequantized INT8 Linear PASS for the tested shapes and values**. This isolates the observed discrepancy to a stage before or during activation quantization rather than demonstrating a mismatch in the tested prequantized GEMM/rescale/output conversion path.
 
-These are operator-level tests, not a full model-level validation.
+These are operator-level tests, not a general model-level validation.
 
 ## ComfyUI same-process integration test
 
@@ -102,33 +104,119 @@ The startup log and a temporary diagnostic custom node provided the following ev
 6. The diagnostic node executed FP16 Linear on `xpu:0`; output shape was `(4, 32)`, output was finite, and CPU reference maximum/mean absolute errors were both 0.
 7. ComfyUI proceeded to `Starting server` and logged the listening URL `http://127.0.0.1:8189`.
 
-The OmniXPU adapter logged its optional patches as skipped/disabled, including attention, rotary, norm, FP8 model, INT8 FFN, writable-weight, and other model-specific patches. This was intentional for the first integration smoke test. The AIMDO memory compiler adapter was also skipped by environment configuration.
+This integration test preceded model inference and is retained as a separate milestone.
 
-### Warnings and interpretation
+## End-to-end Z-Image Turbo INT8 workflow
 
-- ComfyUI warned that installed Kitchen 0.2.41 is below its recommended 0.2.42. Version 0.2.41 is intentional here because the provider manifest is pinned to canonical Kitchen 0.2.41. Do not upgrade it independently without a matching provider.
-- The existing AIMDO package logged that it could not autodetect an AIMDO implementation and assumed Nvidia. The AIMDO XPU provider was deliberately not installed, and AIMDO memory-compiler takeover was not tested.
-- The log confirms that ComfyUI reached server startup. It does not by itself prove browser interaction, model loading, or image generation.
+**Result: PASS, twice.**
+
+A ComfyUI workflow based on the Z-Image Turbo INT8 text-to-image graph was run twice in the isolated environment.
+
+### Workflow and models
+
+- Diffusion model: `z_image_turbo_int8_convrot.safetensors`
+- Text encoder: `qwen_3_4b_fp8_mixed.safetensors`
+- VAE: `ae.safetensors`
+- Resolution: 1024 × 1024
+- Batch size: 1
+- KSampler: 8 steps, CFG 1, `res_multistep`, `simple` scheduler, denoise 1
+- Model sampling: AuraFlow, shift 3
+- Seed: 42, fixed for both runs
+- The three models were reported as loaded on `xpu:0`.
+
+### Runs
+
+| Run | Prompt | Result | ComfyUI execution time |
+|---|---|---|---:|
+| 1 | Initial image-generation prompt | Completed; output image generated | 59.60 s |
+| 2 | Changed prompt; same workflow seed | Completed; output image generated | 62.63 s |
+
+The second run changed the prompt but retained the workflow's fixed seed of 42. These runs demonstrate repeated successful execution, but they are not independent-seed coverage or a long-duration stress test.
+
+### Runtime dispatch evidence
+
+A ComfyUI DEBUG log was collected during the second successful generation.
+
+During the KSampler progress interval, repeated records included:
+
+- `Backend xpu selected for dequantize_int8_convrot_weight_dtype`
+- `Backend xpu selected for rms_rope`
+
+These entries appeared after sampling began and continued during the sampler steps. They establish that Kitchen's registry selected its XPU provider implementations for these operations during the real model run.
+
+Other observations:
+
+- `Backend xpu selected for dequantize_per_tensor_fp8` and `Backend xpu selected for apply_rope_split_half` also appeared in the log. The collected excerpts do not establish their exact model stage, so they are not attributed specifically to KSampler.
+- `Backend eager selected for dequantize_nvfp4` appeared repeatedly. Eager is Kitchen's generic PyTorch implementation, not a synonym for CPU. The inspected implementation moves its lookup table to `qx.device` and performs tensor operations on its input device. The log alone does not identify the device of every individual eager operation.
+- The workflow completed and ComfyUI reported `Prompt executed in 62.63 seconds`.
+
+### Kitchen-to-OmniXPU source trace
+
+Read-only inspection of the installed provider and OmniXPU package established the following source-level call relationships:
+
+| Kitchen API selected by the registry | Kitchen XPU implementation | OmniXPU API / native binding |
+|---|---|---|
+| `dequantize_int8_convrot_weight_dtype` | XPU provider wrapper in `backends/xpu/__init__.py` | `int8.dequantize_int8_convrot_weight` → `omni_xpu::int8_ops::dequantize_int8_convrot_weight` |
+| `rms_rope` | `backends/xpu/rope.py` | `rotary.rms_kitchen_rope` → `omni_xpu::rotary::rms_kitchen_rope` |
+| `apply_rope_split_half` | `backends/xpu/rope.py` | `rotary.apply_kitchen_rope_split_half` → `omni_xpu::rotary::apply_kitchen_rope_split_half` |
+| `dequantize_per_tensor_fp8` | `backends/xpu/fp8.py` | `fp8.dequantize_per_tensor` → `omni_xpu::fp8::dequantize_per_tensor` |
+
+The inspected OmniXPU Python wrappers load the compiled `omni_xpu_kernel._C` extension and call its exposed native functions when those functions are available (outside the relevant `torch.compiler.is_compiling()` path). The C++ bindings in `csrc/bindings.cpp` map the Python API names to the corresponding C++ symbols.
+
+The installed source tree also contains matching native implementations:
+
+- `csrc/int8_convrot_dequant_esimd.cpp`: SYCL ESIMD kernel submission for INT8 ConvRoT dequantization; the submitted kernel is named `int8_convrot_dequant_fused`.
+- `csrc/kitchen_rms_rope_sycl.cpp`: SYCL kernels for RMS/RoPE paths, using work-groups, local accessors, barriers, and subgroup operations.
+- `csrc/kitchen_rope_sycl.cpp`: SYCL RoPE implementations and device-policy-dependent routing.
+- `csrc/fp8_dequant_esimd.cpp`: SYCL ESIMD FP8 dequantization kernel; the submitted kernel is named `fp8_dequantize_esimd`.
+
+**Evidence boundary:** the DEBUG log proves Kitchen selected the XPU provider functions during the model run. The Python wrappers, C++ bindings, and native source establish the corresponding native call path and available SYCL/ESIMD implementations. This test did not collect per-kernel GPU profiler traces or native kernel counters, so it does not claim to have independently traced every individual kernel launch in that specific run.
+
+### B570 device policy and performance claims
+
+The runtime reported:
+
+- Physical device ID: `0xe20c`
+- Physical SKU: `unknown`
+- Kernel profile: `generic-bmg`
+- Policy ID: `generic-bmg-v1`
+- Support: `experimental-fallback`
+- `performance_claim=false`
+
+The inspected RoPE source contains specialized policy branches for other BMG profiles, including B60. Their presence in the source does not establish that the B570 executed those branches.
+
+Therefore, the successful inference validates functional execution on the B570, but **does not establish B570-specific kernel tuning, vendor certification, or a performance guarantee**.
+
+## Warnings and interpretation
+
+- ComfyUI warned that installed Kitchen 0.2.41 is below its recommended 0.2.42. Version 0.2.41 is intentional because the provider manifest is matched to canonical Kitchen 0.2.41. Do not upgrade it independently without a matching provider.
+- The existing AIMDO package logged that it could not autodetect an AIMDO implementation and assumed Nvidia. The AIMDO XPU provider was deliberately not installed; AIMDO memory-compiler takeover and DynamicVRAM integration were not tested.
+- The optional ComfyUI-OmniXPU patches (including attention, rotary, norm, FP8 model, INT8 FFN, writable-weight, and other model-specific patches) remained disabled. The successful workflow therefore validates the Kitchen XPU route used by this graph, not those optional adapter patches.
+- The first Windows BMG build is core-only; CUTE is disabled. CUTE FMHA compilation and routing were not validated.
+- GitHub-hosted runners have no Intel Arc GPU. CI build success alone cannot prove B570 runtime behavior.
 
 ## Current conclusion
 
-**Validated on the actual Arc B570:**
+**Validated on the actual Intel Arc B570 in the stated environment:**
 
-- The Windows BMG OmniXPU native wheel imports and its tested native operators execute.
-- The Kitchen XPU provider routes imports to its vendored Kitchen implementation.
-- Kitchen reports an available XPU backend.
-- FP16 Linear and INT8 matrix multiplication match their tested CPU references exactly.
-- Prequantized INT8 Linear matches the tested CPU INT32 reference for FP32, FP16, and BF16 outputs.
-- The Kitchen XPU backend can be selected and an operator executed from within the actual ComfyUI process.
-- ComfyUI 0.47.0 starts successfully in the isolated XPU environment.
+- The Windows BMG OmniXPU native wheel imports and previously tested native operators execute.
+- Kitchen's XPU provider is available in the isolated ComfyUI process.
+- The tested FP16 Linear, INT8 matrix multiplication, and prequantized INT8 Linear paths execute on XPU with the numerical results described above.
+- ComfyUI 0.47.0 starts in the isolated environment.
+- The Z-Image Turbo INT8 workflow completes end-to-end twice at 1024 × 1024 with 8 sampling steps.
+- During the second model run, Kitchen DEBUG logs show XPU provider selection for INT8 ConvRoT weight dequantization and RMS/RoPE.
+- Source inspection traces those provider functions through OmniXPU Python APIs and C++ bindings to native SYCL/ESIMD implementation files.
+
+**Practical assessment:** the B570 is now demonstrated to be capable of running ComfyUI and generating an image with this specific Z-Image Turbo INT8 workflow in the pinned test stack. It is reasonable to continue using this isolated setup for this workload. This should not be generalized to all ComfyUI workflows, custom nodes, models, or optional acceleration features.
 
 **Not yet validated:**
 
-- Full model loading and end-to-end ComfyUI inference.
-- Actual workflow integration with model-specific OmniXPU patches.
-- AIMDO XPU provider and DynamicVRAM integration.
-- Optional adapter patches that were disabled for this smoke test.
-- Numerical cause of the small CPU/XPU rowwise quantization differences.
-- Performance, memory pressure, long-run stability, and broader model coverage.
+- Other model architectures, checkpoint formats, quantization formats, and ComfyUI workflows.
+- Broad custom-node coverage, ControlNet, LoRA combinations, video workflows, and other advanced pipelines.
+- Optional ComfyUI-OmniXPU patches, CUTE FMHA, AIMDO XPU provider, and DynamicVRAM/memory-compiler takeover.
+- Long-duration stability, repeated multi-hour workload behavior, memory-leak behavior, and recovery after out-of-memory conditions.
+- Comparative performance, throughput scaling, and B570-specific tuning.
+- Per-kernel runtime profiling proving which exact native kernel variant was launched for each individual call.
+- The numerical cause of the small CPU/XPU rowwise quantization differences described above.
 
-The next meaningful milestone is a controlled model-load and single-workflow inference test in this same isolated environment, with model and workflow selection recorded before execution.
+The next useful validation steps are to run additional workflows/models relevant to intended usage, then perform a longer repeated-generation and memory-recovery test. Performance benchmarking should follow only after the functional coverage and stability baseline are broader.
