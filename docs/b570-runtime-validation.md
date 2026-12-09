@@ -1,7 +1,7 @@
 # Intel Arc B570 runtime validation
 
 **Validation date:** 2026-12-09  
-**Status:** End-to-end Z-Image Turbo INT8 inference passes in the tested isolated environment. This is a scoped compatibility result, not a claim that every ComfyUI model, node, or optional acceleration path is supported.
+**Status:** Z-Image Turbo INT8 and SD 1.5 inference both complete in the tested isolated environment. Kitchen XPU dispatch was observed during Z-Image sampling; an OmniXPU LayerNorm fast path was observed during SD 1.5 inference and traced through source to an ESIMD kernel implementation. This remains a scoped compatibility result, not a claim that every ComfyUI model, node, or optional acceleration path is supported.
 
 ## Scope and safety boundary
 
@@ -186,6 +186,48 @@ The runtime reported:
 The inspected RoPE source contains specialized policy branches for other BMG profiles, including B60. Their presence in the source does not establish that the B570 executed those branches.
 
 Therefore, the successful inference validates functional execution on the B570, but **does not establish B570-specific kernel tuning, vendor certification, or a performance guarantee**.
+
+## SD 1.5 inference and OmniXPU LayerNorm dispatch
+
+**Result: PASS for the tested SD 1.5 workflow.**
+
+A separate SD 1.5 text-to-image workflow was run successfully in the same isolated ComfyUI environment. The latest recorded run completed with:
+
+- Sampler steps: 20.
+- Latent shape: (1, 4, 64, 64).
+- ComfyUI execution time: 17.00 seconds.
+- The diffusion model, CLIP text encoder, and VAE were reported loaded on `xpu:0` in the collected log.
+- The first sampler-step sigma and denoised latent were also reported on XPU.
+
+This is a successful run of the tested SD 1.5 graph, not broad validation of all SD 1.x checkpoints, extensions, or workflows.
+
+### Runtime evidence for the OmniXPU LayerNorm path
+
+The SD 1.5 DEBUG log contained:
+
+```text
+[OmniXPU] norm first use: LayerNorm shape=torch.Size([1, 77, 768])
+```
+
+Read-only inspection of the installed `ComfyUI-OmniXPU/adapters/norm.py` established that the LayerNorm first-use message is emitted by the patched LayerNorm fast path. For eligible inputs, that path reshapes the tensor to 2D, calls `_run_layer_norm`, and invokes `_omni_norm.layer_norm`; it does not take the adapter's `torch.nn.functional.layer_norm` fallback branch.
+
+The inspected Python/native source chain is:
+
+1. The OmniXPU LayerNorm adapter obtains the native norm module from the OmniXPU probe and calls `_omni_norm.layer_norm(...)`.
+2. `omni_xpu_kernel/norm/__init__.py` routes the ordinary eager path through `_get_native().layer_norm(input.contiguous(), weight, bias, eps)`.
+3. `csrc/bindings.cpp` binds Python `norm.layer_norm` to `omni_xpu::norm::layer_norm`.
+4. The public C++ function in `csrc/norm.cpp` validates a 2D contiguous input, creates output on the input device, dispatches by hidden size and dtype, and invokes the function returned by `select_ln_kernel`.
+5. `select_ln_kernel` directly returns an instantiation of `layer_norm_kernel<IT, GS, BS>`. That kernel uses SYCL `parallel_for`, `SYCL_ESIMD_KERNEL`, ESIMD `simd` operations, block loads/stores, and `utils::submit_kernel`.
+
+For the logged shape `[1, 77, 768]`, the adapter's 2D reshape produces `[77, 768]`. The C++ dispatch therefore takes the `BS=32` branch because hidden size 768 is not divisible by 64 and is below 2048. Here `nb=768/32=24`, so `select_ln_kernel` selects `GS=32`. The selected template is consequently `layer_norm_kernel<IT, 32, 32>`; `IT` depends on the runtime input dtype, which was not separately recorded in this log.
+
+The C++ entry point supports FP32, FP16, and BF16 input types, subject to its shape, contiguity, and parameter checks. The inspected adapter's eligibility checks and the successful native call establish that the tested input entered the OmniXPU LayerNorm path.
+
+**Evidence boundary:** the runtime first-use log establishes that the OmniXPU LayerNorm fast path was reached during this SD 1.5 run. Source inspection traces that path through the Python wrapper, native binding, C++ dispatch, and ESIMD kernel implementation. The log shape `[1, 77, 768]` is consistent with an SD 1.5 CLIP text-encoder LayerNorm input, but the log does not include a call stack or component label, so that exact attribution is not independently proven. No GPU profiler trace or native kernel counter was collected; therefore this is runtime fast-path evidence plus static source-path evidence, not direct profiler observation of the hardware kernel launch.
+
+### Kitchen dispatch distinction
+
+The same DEBUG log contained two Kitchen records selecting the XPU backend for `fp16_linear`. These records were emitted inside the separate `[Kitchen XPU Diagnostic]` custom-node test, which explicitly exercised a small FP16 Linear operation and compared it with a CPU reference. They are **not evidence that the SD 1.5 model itself dispatched its Linear layers through Kitchen**. The SD 1.5 runtime evidence documented in this section concerns the OmniXPU LayerNorm adapter only.
 
 ## Warnings and interpretation
 
