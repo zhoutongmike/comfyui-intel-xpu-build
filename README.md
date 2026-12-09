@@ -32,14 +32,18 @@ wheel, SHA256 manifest, build metadata, and a wheel file listing.
 
 ## Runtime validation
 
-The Windows BMG wheel and matching Kitchen XPU provider have now been exercised
-on an actual Intel Arc B570 in an isolated ComfyUI 0.47.0 environment.
+The Windows BMG wheel, matching Kitchen XPU provider, and ComfyUI-OmniXPU
+LayerNorm path have now been exercised on an actual Intel Arc B570 in an
+isolated ComfyUI 0.47.0 environment.
 
 - Independent Kitchen XPU operator tests passed for the tested FP16 Linear,
   INT8 matrix multiplication, and prequantized INT8 Linear cases.
 - ComfyUI started successfully with the Kitchen XPU provider available.
 - The Z-Image Turbo INT8 workflow completed end-to-end twice at 1024 × 1024
   with 8 sampling steps.
+- A separate SD 1.5 workflow completed; its runtime log showed the OmniXPU
+  LayerNorm fast path being reached. Source inspection traced that path through
+  the Python adapter and C++ binding to an ESIMD kernel implementation.
 - A DEBUG log from the second run shows Kitchen selecting its XPU provider for
   INT8 ConvRoT weight dequantization and RMS/RoPE during sampling.
 - Source inspection traces these provider implementations through OmniXPU
