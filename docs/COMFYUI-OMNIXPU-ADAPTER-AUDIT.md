@@ -195,6 +195,20 @@ This narrows the earlier scope statement: the adapter's disabled-format gating a
 
 The adapter therefore changes quantized-format eligibility and may alter whether eligible pre-quantized layers use their quantized matrix-multiplication path. It does not quantize ordinary weights, manufacture an INT8 layout, or implement the kernel.
 
+#### Existing Z-Image Turbo INT8 ConvRot checkpoint metadata
+
+A read-only Safetensors inspection of the existing experiment model at `C:\\ComfyUI\\ComfyUI\\models\\diffusion_models\\z_image_turbo_int8_convrot.safetensors` found:
+
+- 202 `comfy_quant` metadata entries.
+- All 202 entries use `format: int8_tensorwise`.
+- All 202 entries have `convrot: true` and `convrot_groupsize: 256`.
+- All 202 entries have a matching `weight` tensor; no metadata entry was missing its weight.
+- None of the 202 entries sets `full_precision_matrix_mult: true`.
+- Representative weight shapes include [3840, 3840], [11520, 3840], [10240, 3840], [3840, 10240], and [15360, 256].
+
+This makes the existing Z-Image Turbo INT8 ConvRot checkpoint a structurally relevant candidate for a targeted test of the `int8_tensorwise` eligibility wrapper: its metadata has the exact format targeted by the wrapper and does not request full-precision matrix multiplication per layer. This is still checkpoint-metadata evidence only. It does not establish that every entry maps to an eligible `MixedPrecisionOp.Linear`, that the model loader chooses the expected operations, or that a native XPU INT8 Linear kernel is reached during generation. The checkpoint is being read from the original model directory; no model file was modified.
+
+
 #### Relationship to H3 TE INT8 ConvRoT
 
 The separate H3 text-encoder adapter subclasses/patches the Linear behavior and consults `ops.get_disabled_quant_formats(input.device)` in its specialized forward path. Its load hook permits the non-full-precision route only for `int8_tensorwise` weights that are `QuantizedTensor` instances with ConvRoT metadata; other formats are forced back to full precision. Its specialized fast-path also requires TensorWiseINT8Layout, ConvRoT, non-transposed weights, XPU input, supported activation dtype, inference/no-grad state, no forced weight cast, and no weight/bias functions. FP32 activations are converted to BF16 for `ck.int8_linear`; FP16/BF16 activations are passed through the parent path.
