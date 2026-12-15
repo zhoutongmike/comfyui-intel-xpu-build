@@ -193,6 +193,15 @@ The same ComfyUI source section contains two additional consumers that need to b
 
 This narrows the earlier scope statement: the adapter's disabled-format gating applies to eligible `MixedPrecisionOp` quantized matrix-multiplication modules (including Linear and potentially MoEExperts), not to the separate Embedding row-lookup/dequantization implementation.
 
+#### Loader-level confirmation of the disabled-format gate
+
+A further source inspection of `_load_quantized_module()` in `comfy/ops.py` confirms that the per-module `_disabled_formats` set is read directly during quantized weight loading. After parsing each layer's `comfy_quant` metadata, the loader sets `module._full_precision_mm_config` from `full_precision_matrix_mult`; if that per-layer flag is absent/false, the module retains the operation class's configured full-precision state. It then forces `module._full_precision_mm = True` whenever `module.quant_format` is present in `disabled_formats`.
+
+Consequently, when `pick_operations()` constructs the mixed-precision operation class using the adapter-wrapped `get_disabled_quant_formats(load_device)`, removing `int8_tensorwise` from that set prevents this loader-level forced full-precision fallback for matching layers, provided no other full-precision policy requires it. The audited Z-Image checkpoint has no per-layer `full_precision_matrix_mult: true` flags in its 202 INT8 ConvRot metadata records.
+
+This closes the static source chain from adapter capability checks -> ComfyUI disabled-format calculation -> mixed-precision operation construction -> per-layer quantized weight loading -> full-precision fallback decision. It remains conditional on the actual Z-Image load path using this quantized operation class and on downstream runtime dispatch; it is not evidence that all 202 layers were loaded as eligible Linear modules or that a native XPU INT8 GEMM was observed during sampling.
+
+
 The adapter therefore changes quantized-format eligibility and may alter whether eligible pre-quantized layers use their quantized matrix-multiplication path. It does not quantize ordinary weights, manufacture an INT8 layout, or implement the kernel.
 
 #### Existing Z-Image Turbo INT8 ConvRot checkpoint metadata
