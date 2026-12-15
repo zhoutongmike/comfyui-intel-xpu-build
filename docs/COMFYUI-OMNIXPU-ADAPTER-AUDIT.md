@@ -184,6 +184,15 @@ Static inspection of ComfyUI 0.47.0 established these parts of the path:
 4. `Linear.forward()` only takes the quantized input path when a layout exists, the input is not already a `QuantizedTensor`, full-precision mode is off, forced weight casting is off, and there are no weight or bias functions (including relevant LoRA hooks). For inference it quantizes the input when the format's `quantize_input` setting requires it, then invokes the weight-cast/Linear path. This describes ComfyUI's source-level route, not proof that a specific B570 model reached a native XPU GEMM.
 5. `use_quantized_matmul(model, device)` temporarily sets eligible modules' `_full_precision_mm` to false and restores their prior values in a `finally` block. Repository-wide search found three ComfyUI call sites outside the definition: `comfy/sd.py` text-model generation, `comfy/text_encoders/ace15.py` ACE-Step text generation, and `comfy_extras/nodes_wevisone.py` WeVisOne mask decoding. No call site was found in the ordinary KSampler path. This does not negate the separate effect on `pick_operations()` and quantized weight loading.
 
+#### Other quantized consumers: MoEExperts and Embedding
+
+The same ComfyUI source section contains two additional consumers that need to be distinguished:
+
+- `MoEExperts` inherits `MixedPrecisionOp`, carries the per-format disabled list, and has an expert-linear path that can use a quantized fast matmul when `_full_precision_mm` is false, the selected layout reports `supports_fast_matmul()`, and the expert input is 2D. It quantizes the input when the format's `quantize_input` policy requires it, then calls `torch.nn.functional.linear` with the quantized tensors. This is a potential affected path, subject to its format/layout/runtime capabilities; no MoE model workflow has been validated.
+- `MixedPrecisionOps.Embedding` uses a separate `_load_from_state_dict` implementation. It directly recognizes FP8 and `int8_tensorwise` metadata and constructs the corresponding `QuantizedTensor`; its INT8 lookup path dequantizes selected rows through the layout. In the inspected code it does not consult `get_disabled_quant_formats()` or `can_use_quantized_matmul()`. Thus the quantized-matmul adapter's eligibility wrapper is not the mechanism that enables this Embedding path, and INT8 Embedding support must not be attributed to this adapter.
+
+This narrows the earlier scope statement: the adapter's disabled-format gating applies to eligible `MixedPrecisionOp` quantized matrix-multiplication modules (including Linear and potentially MoEExperts), not to the separate Embedding row-lookup/dequantization implementation.
+
 The adapter therefore changes quantized-format eligibility and may alter whether eligible pre-quantized layers use their quantized matrix-multiplication path. It does not quantize ordinary weights, manufacture an INT8 layout, or implement the kernel.
 
 #### Relationship to H3 TE INT8 ConvRoT
