@@ -1,7 +1,7 @@
 # ComfyUI XPU integration investigation (Windows / Arc B570)
 
-**Status:** dependency-source investigation and initial compatibility checks completed; end-to-end workflow validation remains pending.  
-**Last updated:** 2026-12-08
+**Status:** matching Kitchen XPU provider integration and scoped end-to-end Z-Image Turbo INT8 / SD 1.5 workflow validation completed on the B570. Optional OmniXPU adapter review and broader model coverage remain in progress.  
+**Last updated:** 2026-12-15
 
 This document records the relationship between Intel's official LLM Scaler Omni integration and the separately maintained XPU runtime-provider repositories, plus the checks performed in the isolated Windows test environment.
 
@@ -64,26 +64,26 @@ All integration experiments are kept separate from the original `C:\ComfyUI` ins
 | PyTorch | `2.14.1+xpu` |
 | torchvision | `0.29.1+xpu` |
 | torchaudio | `2.11.0+xpu` |
-| Kitchen | upstream `comfy-kitchen==0.2.42` |
+| Kitchen | upstream `comfy-kitchen==0.2.41` |
 | AIMDO | `comfy-aimdo==0.6.0` |
 | Omni native kernel | `0.2.0b4+torch214.bmg`, core-only Windows wheel |
-| Kitchen XPU provider | Not installed |
+| Kitchen XPU provider | Matching `comfy-kitchen-xpu-runtime==0.2.41` installed and active |
 | AIMDO XPU provider | Not installed |
 
-### Startup check
+### Runtime integration status
 
-ComfyUI 0.47.0 successfully started in the isolated environment and reported:
+The initial provider-free startup check above has been superseded by the matched Kitchen 0.2.41 / XPU provider 0.2.41 installation documented in [B570 runtime validation](b570-runtime-validation.md).
 
-- `Device: xpu:0 Intel(R) Arc(TM) B570 Graphics`
-- `pytorch version: 2.14.1+xpu`
-- server started at `http://127.0.0.1:8188`.
+Current evidence includes:
 
-However:
-- Kitchen's backend list did not include `xpu`.
-- AIMDO warned that it could not autodetect an AIMDO implementation and assumed Nvidia.
-- Neither matching XPU provider was installed.
+- ComfyUI 0.47.0 starts in the isolated environment and detects `Intel(R) Arc(TM) B570 Graphics` on `xpu:0`.
+- Kitchen reports its XPU backend available in the ComfyUI process; a diagnostic node executed an FP16 Linear on `xpu:0` and matched the CPU reference for the tested shape.
+- The Z-Image Turbo INT8 workflow completed twice at 1024 × 1024 / 8 steps. A DEBUG log captured Kitchen XPU provider selections for INT8 ConvRoT dequantization and RMS/RoPE during sampling.
+- A separate SD 1.5 workflow completed. Its log showed the OmniXPU LayerNorm fast path being reached; the Python/native source chain was traced to an ESIMD kernel implementation.
+- The current stable baseline has `OMNIXPU_ENABLE=0`, so optional OmniXPU adapters are skipped while Kitchen's own XPU provider remains available.
+- AIMDO XPU provider is still absent; AIMDO memory-compiler takeover and DynamicVRAM integration are not validated.
 
-**Interpretation:** this proves that this ComfyUI checkout can start under the current PyTorch XPU environment and detect the B570. It does not prove that Kitchen/AIMDO XPU dispatch or an end-to-end workflow works.
+The evidence establishes scoped functional integration, not complete ComfyUI compatibility, a per-kernel profiler trace, or B570-specific performance tuning. See the linked runtime validation and adapter audit for evidence boundaries and known issues.
 
 ## 5. Third-party Kitchen provider source review
 
@@ -106,18 +106,21 @@ These findings apply to the inspected third-party provider revision and the spec
 
 ## 6. Current conclusions
 
-- The project direction remains Intel's official LLM Scaler Omni / ComfyUI-OmniXPU integration.
-- Intel's own documentation explicitly references and pins third-party XPU provider source repositories as part of that integration. Using the matching provider is consistent with the official integration path.
-- The provider's repository ownership and maintenance remain third-party; describe it as an Intel-referenced provider dependency, not as Intel-owned code or independently Intel-certified software.
-- The current test environment is newer than the documented Intel baseline in several dimensions (ComfyUI 0.47.0, Kitchen 0.2.42 and Torch 2.14.1+xpu). The provider's exact manifest contract must be checked before attempting activation.
-- Successful native operator tests and ComfyUI startup are separate milestones. No end-to-end workflow has yet been validated with the complete matching provider stack on the B570.
+- The project direction remains Intel's official LLM Scaler Omni / ComfyUI-OmniXPU integration, while preserving the distinction between Intel-maintained code and third-party provider repositories.
+- The matching Kitchen 0.2.41 / XPU provider 0.2.41 pair is active in the isolated ComfyUI 0.47.0 / Torch 2.14.1+xpu environment.
+- The B570 has completed scoped end-to-end Z-Image Turbo INT8 and SD 1.5 workflows, with the dispatch evidence and attribution limits documented separately.
+- The runtime's `generic-bmg` / `experimental-fallback` policy reports `performance_claim=false`; no B570-specific performance claim is made.
+- Optional OmniXPU adapter patches are under source review and are not all enabled. Current stable configuration uses `OMNIXPU_ENABLE=0`.
+- Z-Image sampler speed has shown intermittent slowdowns. Reproduction has been unreliable; the cause is unknown and the issue is tracked as unresolved rather than attributed to a component.
+
+See [B570 runtime validation](b570-runtime-validation.md) and [ComfyUI-OmniXPU adapter audit](COMFYUI-OMNIXPU-ADAPTER-AUDIT.md) for current details.
 
 ## 7. Next validation steps
 
-1. Reconcile exact provider source revisions, provider manifests, official package versions and Torch/platform/target constraints from Intel's current build configuration.
-2. Decide whether to reproduce Intel's pinned baseline first or test a carefully matched provider build against the newer isolated environment. Do not silently mix versions.
-3. Install or replace packages only after the exact compatibility contract and rollback plan are documented.
-4. Confirm provider activation from startup logs and capability/dispatch reports.
-5. Run a representative ComfyUI workflow on the B570, record errors and resource usage, and distinguish successful startup from successful operator dispatch and successful image generation.
+1. Finish read-only source review of the quantized-matmul eligibility wrapper, including its W4 format capability predicates and ComfyUI call sites.
+2. Select one narrowly scoped optional adapter, and configure all unrelated adapter flags off before any test.
+3. Before activating an adapter, document the exact environment change, backup and rollback procedure, then obtain explicit approval.
+4. Validate the selected adapter with a relevant ComfyUI workflow, separating capability checks, dispatch selection, model-level execution and numerical correctness.
+5. Continue broader model/workflow coverage during normal use. Do not reopen unstable slowdown reproduction solely for more sampling unless a new reproducible failure appears.
 
 No changes have been made to the original `C:\ComfyUI` environment.
