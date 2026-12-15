@@ -165,7 +165,14 @@ An independent probe in the experiment environment found the Kitchen XPU backend
 
 This establishes that the adapter's main INT8 tensorwise eligibility condition is satisfied in the standalone capability probe. It does not establish that a ComfyUI model selected that format or executed the resulting path.
 
-The adapter also contains separate W4A8 and ConvRoT W4A4 eligibility checks, which depend on additional capability predicates. Those paths have not been validated here.
+The adapter also contains separate W4A8 and ConvRoT W4A4 eligibility checks. Static review of the helper functions established:
+
+- `_packed_w4_available()` imports `omni_xpu_kernel.int8`, obtains `supports_w4a8_linear_prequantized`, and returns true only when that attribute is callable and the predicate returns true.
+- `_cr_w4a4_available(device)` imports Kitchen's `supports_convrot_w4a4_dpas`; an `ImportError` makes the helper return false. Otherwise it returns true only when the predicate is callable and returns true for the supplied device.
+- These helpers are preliminary capability predicates, not kernel dispatch or execution evidence. The wrapper additionally requires Kitchen Registry to report `xpu` for `w4a8_int8_linear` before removing `asym_w4a8_int8`, and for `convrot_w4a4_linear` before removing `convrot_w4a4`.
+- No result from invoking these two W4 predicates on the B570 has been collected yet. Therefore neither W4 format is currently claimed as eligible or runtime-tested.
+
+The main INT8 capability probe described above is separate from these W4 checks.
 
 The wrapper affects ComfyUI's quantized-format eligibility and can influence model operation selection. It is not a generic performance toggle and does not itself quantize weights or create native kernels.
 
