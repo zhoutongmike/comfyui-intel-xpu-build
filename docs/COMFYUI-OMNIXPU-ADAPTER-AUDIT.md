@@ -116,7 +116,7 @@ The findings below distinguish runtime observations from static source review. U
 | Norm | One LayerNorm route was observed in an SD 1.5 run; other norm branches remain unverified | Runtime first-use log plus source trace |
 | Rotary | Current adapter targets LTX split-half rotary boundary, not Z-Image's RoPE path | Static source review |
 | Attention | Windows default is PyTorch SDPA; keep Omni attention adapter disabled | Static source review and build inventory |
-| Quantized matmul | Narrow eligibility wrapper; promising single-adapter candidate | Static review and independent Kitchen capability probe |
+| Quantized matmul | Narrow eligibility wrapper; promising single-adapter candidate | Static review; INT8 x6 plus W4A8/W4A4 independent Kitchen capability/backend probes |
 | H3 TE INT8 ConvRoT | MiniMax H3-specific path; not a general INT8 switch | Static source review; no H3 model run |
 | FP8 GEMM | oneDNN W8A16 kernel independently tested, but ComfyUI adapter has unresolved fallback/compatibility risks | Independent native tests plus static adapter review |
 
@@ -172,7 +172,7 @@ The two W4 eligibility paths are separate:
 - `_packed_w4_available()` checks whether `omni_xpu_kernel.int8.supports_w4a8_linear_prequantized` exists, is callable, and returns true. The wrapper additionally requires Kitchen Registry to report XPU for `w4a8_int8_linear` before removing `asym_w4a8_int8`.
 - `_cr_w4a4_available(device)` checks Kitchen's `supports_convrot_w4a4_dpas(device)` predicate; an import failure or a false/non-callable predicate keeps the format unavailable. The wrapper additionally requires Registry XPU capability for `convrot_w4a4_linear` before removing `convrot_w4a4`.
 
-Neither W4 predicate has been invoked and validated on the B570 in the recorded tests. No W4 eligibility or runtime claim is made.
+A standalone probe using the experiment's embedded Python on 2026-12-16 returned `supports_w4a8_linear_prequantized() == True` and `supports_convrot_w4a4_dpas(xpu:0) == True`. Kitchen Registry independently returned `xpu` for both `w4a8_int8_linear` and `convrot_w4a4_linear`. This confirms that both W4 eligibility predicates and their matching Registry capability checks pass in the current B570 environment. It does not prove that a ComfyUI model contains either format, that the adapter actually removes either format from the disabled list during model construction, or that either W4 kernel executes correctly in a real workflow. No W4 numerical or performance validation has been performed.
 
 #### ComfyUI integration and effect
 
@@ -203,9 +203,9 @@ This is a model-specific consumer of the eligibility wrapper, not evidence that 
 
 #### Current evidence and disposition
 
-- **Capability evidence:** all six required INT8 Kitchen operations report XPU in the independent probe.
+- **Capability evidence:** all six required INT8 Kitchen operations report XPU in the independent probe. A separate B570 probe also passed both W4 capability predicates and reported XPU Registry capability for `w4a8_int8_linear` and `convrot_w4a4_linear`.
 - **Source evidence:** ComfyUI model-operation selection, per-layer full-precision fallback, quantized Linear conditions, three runtime context call sites, and H3's dependent specialized path have been inspected.
-- **Missing evidence:** no ComfyUI model workflow has yet shown that this adapter changes an eligible layer from full-precision to INT8 execution or that such a layer reaches a native XPU INT8 Linear kernel. The current Z-Image logs proving Kitchen INT8 ConvRoT dequantization and RoPE dispatch are not, by themselves, evidence of this adapter's Linear/GEMM route. The two W4 paths also remain untested.
+- **Missing evidence:** no ComfyUI model workflow has yet shown that this adapter changes an eligible layer from full-precision to INT8 execution or that such a layer reaches a native XPU INT8 Linear kernel. The current Z-Image logs proving Kitchen INT8 ConvRoT dequantization and RoPE dispatch are not, by themselves, evidence of this adapter's Linear/GEMM route. The W4 capability predicates and Registry checks now pass in a standalone B570 probe, but actual W4 format selection, kernel execution, numerical correctness, and performance remain untested.
 - **Scope caution:** the wrapper is broader than one runtime context because it participates in quantized operation selection/loading, but the explicit runtime context-manager call sites are text generation and mask decoding rather than ordinary KSampler execution.
 
 **Disposition:** retain as a promising but not yet runtime-validated single-adapter candidate. Do not treat it as a general Z-Image acceleration switch. Before enabling it, identify a model/workflow that contains eligible `int8_tensorwise` ComfyUI Linear layers and can provide a meaningful before/after dispatch check. Keep the H3 adapter and all unrelated OmniXPU adapters disabled during a generic test.
