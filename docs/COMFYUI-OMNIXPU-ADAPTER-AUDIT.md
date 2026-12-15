@@ -208,6 +208,20 @@ A read-only Safetensors inspection of the existing experiment model at `C:\\Comf
 
 This makes the existing Z-Image Turbo INT8 ConvRot checkpoint a structurally relevant candidate for a targeted test of the `int8_tensorwise` eligibility wrapper: its metadata has the exact format targeted by the wrapper and does not request full-precision matrix multiplication per layer. This is still checkpoint-metadata evidence only. It does not establish that every entry maps to an eligible `MixedPrecisionOp.Linear`, that the model loader chooses the expected operations, or that a native XPU INT8 Linear kernel is reached during generation. The checkpoint is being read from the original model directory; no model file was modified.
 
+#### ComfyUI's native INT8 eligibility policy on Intel XPU
+
+Inspection of the experiment checkout's `comfy/model_management.py` at `supports_int8_compute()` (ComfyUI 0.47.0) confirms an explicit Intel XPU exclusion:
+
+```python
+if is_intel_xpu():
+    return False
+```
+
+The same function returns false for CPU and MPS under its respective conditions. In `comfy/ops.py`, `get_disabled_quant_formats(device)` adds `_INT8_COMPUTE_FORMATS` when `supports_int8_compute(device)` is false. That tuple contains `int8_tensorwise`, `convrot_w4a4`, and the grouped INT8 formats. Thus, for the current Intel Arc B570 XPU, the upstream ComfyUI policy disables these formats regardless of the Kitchen backend capability.
+
+The previously inspected OmniXPU `quantized_matmul` wrapper checks that Kitchen's XPU backend is available and that all six INT8 operations report XPU capability before removing `int8_tensorwise` from the disabled-format set. In the current environment, all six capability checks returned `xpu`. This is the exact policy gap the adapter is designed to bridge for tensorwise INT8. It does not by itself prove a model layer takes the native path at runtime.
+
+
 
 #### Relationship to H3 TE INT8 ConvRoT
 
