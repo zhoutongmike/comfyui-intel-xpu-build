@@ -152,32 +152,54 @@ The CUTE route requires a compiled CUTE FMHA extension. The current core-only pa
 
 ### 5.4 Quantized matmul adapter
 
-This adapter does not implement a matrix multiplication kernel. It wraps comfy.ops.get_disabled_quant_formats() and conditionally removes selected formats from ComfyUI's disabled-format list when Kitchen reports the required XPU implementations.
+This adapter does not implement a matrix multiplication kernel. It wraps `comfy.ops.get_disabled_quant_formats()` and conditionally removes selected formats from ComfyUI's disabled-format list when Kitchen reports the required XPU implementations.
 
 An independent probe in the experiment environment found the Kitchen XPU backend available and returned XPU as the capable backend for all six required INT8 operations:
 
-- int8_linear
-- quantize_int8_rowwise
-- quantize_int8_tensorwise
-- dequantize_int8_simple_dtype
-- quantize_int8_convrot_weight
-- dequantize_int8_convrot_weight_dtype
+- `int8_linear`
+- `quantize_int8_rowwise`
+- `quantize_int8_tensorwise`
+- `dequantize_int8_simple_dtype`
+- `quantize_int8_convrot_weight`
+- `dequantize_int8_convrot_weight_dtype`
 
 This establishes that the adapter's main INT8 tensorwise eligibility condition is satisfied in the standalone capability probe. It does not establish that a ComfyUI model selected that format or executed the resulting path.
 
-The adapter also contains separate W4A8 and ConvRoT W4A4 eligibility checks. Static review of the helper functions established:
+The original ComfyUI implementation defines `_INT8_COMPUTE_FORMATS` as `("int8_tensorwise", "convrot_w4a4", *_GROUPED_INT8_FORMATS)`. When `supports_int8_compute(device)` is false, all formats in that tuple are disabled. The OmniXPU wrapper's main INT8 condition removes only `int8_tensorwise`, and only after all six Kitchen operations above report XPU capability. It does not indiscriminately enable every INT8 format.
 
-- `_packed_w4_available()` imports `omni_xpu_kernel.int8`, obtains `supports_w4a8_linear_prequantized`, and returns true only when that attribute is callable and the predicate returns true.
-- `_cr_w4a4_available(device)` imports Kitchen's `supports_convrot_w4a4_dpas`; an `ImportError` makes the helper return false. Otherwise it returns true only when the predicate is callable and returns true for the supplied device.
-- These helpers are preliminary capability predicates, not kernel dispatch or execution evidence. The wrapper additionally requires Kitchen Registry to report `xpu` for `w4a8_int8_linear` before removing `asym_w4a8_int8`, and for `convrot_w4a4_linear` before removing `convrot_w4a4`.
-- No result from invoking these two W4 predicates on the B570 has been collected yet. Therefore neither W4 format is currently claimed as eligible or runtime-tested.
+The two W4 eligibility paths are separate:
 
-The main INT8 capability probe described above is separate from these W4 checks.
+- `_packed_w4_available()` checks whether `omni_xpu_kernel.int8.supports_w4a8_linear_prequantized` exists, is callable, and returns true. The wrapper additionally requires Kitchen Registry to report XPU for `w4a8_int8_linear` before removing `asym_w4a8_int8`.
+- `_cr_w4a4_available(device)` checks Kitchen's `supports_convrot_w4a4_dpas(device)` predicate; an import failure or a false/non-callable predicate keeps the format unavailable. The wrapper additionally requires Registry XPU capability for `convrot_w4a4_linear` before removing `convrot_w4a4`.
 
-The wrapper affects ComfyUI's quantized-format eligibility and can influence model operation selection. It is not a generic performance toggle and does not itself quantize weights or create native kernels.
+Neither W4 predicate has been invoked and validated on the B570 in the recorded tests. No W4 eligibility or runtime claim is made.
 
-**Disposition:** retain as a candidate for a carefully isolated single-adapter test after the remaining source review. Do not enable it together with H3-specific patches.
+#### ComfyUI integration and effect
 
+Static inspection of ComfyUI 0.47.0 established these parts of the path:
+
+1. `pick_operations()` calls `get_disabled_quant_formats(load_device)` when a model has a quantization config, then passes the resulting list to `mixed_precision_ops()`. The adapter can therefore affect operation eligibility during quantized model operation construction.
+2. During quantized weight loading, `_load_quantized_module()` reads the per-layer `comfy_quant` metadata. It records `full_precision_matrix_mult` in `_full_precision_mm_config`; if the quant format is disabled, it forces `_full_precision_mm=True`. Removing `int8_tensorwise` from the disabled list can prevent that particular automatic full-precision fallback for layers using the format. An explicit per-layer `full_precision_matrix_mult: true` remains a separate constraint.
+3. `MixedPrecisionOp.can_use_quantized_matmul()` also checks that the format is in `QUANT_ALGOS`, the layer is not explicitly configured for full-precision matrix multiplication, and the format is absent from both the module-level and call-level disabled lists.
+4. `Linear.forward()` only takes the quantized input path when a layout exists, the input is not already a `QuantizedTensor`, full-precision mode is off, forced weight casting is off, and there are no weight or bias functions (including relevant LoRA hooks). For inference it quantizes the input when the format's `quantize_input` setting requires it, then invokes the weight-cast/Linear path. This describes ComfyUI's source-level route, not proof that a specific B570 model reached a native XPU GEMM.
+5. `use_quantized_matmul(model, device)` temporarily sets eligible modules' `_full_precision_mm` to false and restores their prior values in a `finally` block. Repository-wide search found three ComfyUI call sites outside the definition: `comfy/sd.py` text-model generation, `comfy/text_encoders/ace15.py` ACE-Step text generation, and `comfy_extras/nodes_wevisone.py` WeVisOne mask decoding. No call site was found in the ordinary KSampler path. This does not negate the separate effect on `pick_operations()` and quantized weight loading.
+
+The adapter therefore changes quantized-format eligibility and may alter whether eligible pre-quantized layers use their quantized matrix-multiplication path. It does not quantize ordinary weights, manufacture an INT8 layout, or implement the kernel.
+
+#### Relationship to H3 TE INT8 ConvRoT
+
+The separate H3 text-encoder adapter subclasses/patches the Linear behavior and consults `ops.get_disabled_quant_formats(input.device)` in its specialized forward path. Its load hook permits the non-full-precision route only for `int8_tensorwise` weights that are `QuantizedTensor` instances with ConvRoT metadata; other formats are forced back to full precision. Its specialized fast-path also requires TensorWiseINT8Layout, ConvRoT, non-transposed weights, XPU input, supported activation dtype, inference/no-grad state, no forced weight cast, and no weight/bias functions. FP32 activations are converted to BF16 for `ck.int8_linear`; FP16/BF16 activations are passed through the parent path.
+
+This is a model-specific consumer of the eligibility wrapper, not evidence that the generic adapter is itself an H3 implementation. The H3 flag is separately default-off in the reviewed configuration; it must remain disabled during any generic `quantized_matmul`-only test.
+
+#### Current evidence and disposition
+
+- **Capability evidence:** all six required INT8 Kitchen operations report XPU in the independent probe.
+- **Source evidence:** ComfyUI model-operation selection, per-layer full-precision fallback, quantized Linear conditions, three runtime context call sites, and H3's dependent specialized path have been inspected.
+- **Missing evidence:** no ComfyUI model workflow has yet shown that this adapter changes an eligible layer from full-precision to INT8 execution or that such a layer reaches a native XPU INT8 Linear kernel. The current Z-Image logs proving Kitchen INT8 ConvRoT dequantization and RoPE dispatch are not, by themselves, evidence of this adapter's Linear/GEMM route. The two W4 paths also remain untested.
+- **Scope caution:** the wrapper is broader than one runtime context because it participates in quantized operation selection/loading, but the explicit runtime context-manager call sites are text generation and mask decoding rather than ordinary KSampler execution.
+
+**Disposition:** retain as a promising but not yet runtime-validated single-adapter candidate. Do not treat it as a general Z-Image acceleration switch. Before enabling it, identify a model/workflow that contains eligible `int8_tensorwise` ComfyUI Linear layers and can provide a meaningful before/after dispatch check. Keep the H3 adapter and all unrelated OmniXPU adapters disabled during a generic test.
 ### 5.5 H3 TE INT8 ConvRoT adapter
 
 This is a separate MiniMax H3 text-encoder integration. The reviewed code modifies MiniMaxH3ClipModel initialization and supplies a custom Linear implementation for a narrow TensorWiseINT8Layout / ConvRoT case under specific inference, device, dtype, LoRA, bias-function, and training-state constraints.
