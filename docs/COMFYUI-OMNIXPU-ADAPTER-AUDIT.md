@@ -246,6 +246,57 @@ This is a model-specific consumer of the eligibility wrapper, not evidence that 
 - **Scope caution:** the wrapper is broader than one runtime context because it participates in quantized operation selection/loading, but the explicit runtime context-manager call sites are text generation and mask decoding rather than ordinary KSampler execution.
 
 **Disposition:** retain as a promising but not yet runtime-validated single-adapter candidate. Do not treat it as a general Z-Image acceleration switch. Before enabling it, identify a model/workflow that contains eligible `int8_tensorwise` ComfyUI Linear layers and can provide a meaningful before/after dispatch check. Keep the H3 adapter and all unrelated OmniXPU adapters disabled during a generic test.
+#### TensorWise INT8 Linear: Kitchen-to-OmniXPU source path
+
+A focused read-only review of the installed canonical Kitchen XPU provider at `python_embeded/Lib/site-packages/comfy_kitchen/backends/xpu/__init__.py` closes most of the static call path for TensorWise INT8 Linear.
+
+**Provider initialization and native API contract**
+
+The provider imports the Python interface with `from omni_xpu_kernel import int8 as _int8`, then loads the native extension and obtains its separate native INT8 module using `_native_int8 = getattr(_extension, "int8", None)`. These are distinct layers: Kitchen's regular Python wrapper calls `_int8.int8_linear(...)`; the native module is separately inspected for required API availability and is also used by specialized prequantized/residual paths.
+
+The provider's `_REQUIRED_NATIVE_INT8_OPS` set contains six required native functions:
+
+- `dequantize_int8_simple`
+- `dequantize_int8_simple_dtype`
+- `int8_linear`
+- `mm_int8`
+- `quantize_int8_rowwise`
+- `quantize_int8_tensorwise`
+
+The provider sets `_INT8_AVAILABLE=True` only when every required function is callable on the native INT8 module. A missing function records `_INT8_ERROR` instead.
+
+**Capability construction and registration**
+
+The `_build_constraints()` capability table defines `int8_linear` for the XPU device. Its reviewed parameter constraints include FP16/BF16 activation, a two-dimensional INT8 weight, FP32 weight scale, supported floating-point bias/output dtypes, ConvRot boolean and group-size arguments, and optional input-activation parameters.
+
+The function then explicitly clears the capability table when `_INT8_AVAILABLE` is false. When INT8 is available, the ordinary INT8 capabilities remain in the table; optional modulated and W4A8 capabilities have additional native-function requirements. Finally, `_register()` registers the XPU provider module together with the resulting capability table, provided the overall provider is available and the table is non-empty.
+
+An independent capability query in the experiment environment previously returned `xpu` for `int8_linear` and the six required INT8 operations. This is evidence that the current provider's Registry advertises the XPU implementation; it is not proof that a particular model invocation selected or executed it.
+
+**ComfyUI layout handler and Kitchen dispatch**
+
+The reviewed canonical Kitchen `comfy_kitchen/tensor/int8.py` defines `TensorWiseINT8Layout`. Its registered handler for `torch.ops.aten.linear.default` checks that the weight is a matching `QuantizedTensor` layout and is not transposed. For the eligible route, it extracts quantized weight data and scale, then calls `torch.ops.comfy_kitchen.int8_linear(...)`. Ineligible layouts/conditions can take a dequantize-plus-`F.linear` fallback instead.
+
+The Kitchen XPU provider defines the `int8_linear` wrapper. In the ordinary non-compiled path, it calls the Python OmniXPU entry point `_int8.int8_linear(...)`, passing the activation, quantized weight, scale, output dtype, ConvRot settings, and optional activation/residual arguments. Under compilation, the provider's custom-op wrapper also routes to `_int8.int8_linear(...)`. Specialized prequantized/residual paths may instead call native prequantized APIs.
+
+This establishes the reviewed static route:
+
+`ComfyUI MixedPrecisionOp / TensorWiseINT8Layout` → `aten.linear` layout handler → `torch.ops.comfy_kitchen.int8_linear` → Kitchen XPU `int8_linear()` → OmniXPU Python `_int8.int8_linear()` → native extension.
+
+**Relevance to the Z-Image Turbo checkpoint**
+
+The read-only checkpoint metadata inspection recorded above found 202 `int8_tensorwise` ConvRot layers, all with matching weight tensors and no per-layer `full_precision_matrix_mult: true` flag. The current standalone Kitchen capability probe reports XPU for `int8_linear`, and the provider's reviewed constraints include the relevant FP16/BF16 activation and 2D INT8 weight contract.
+
+These facts make the checkpoint structurally relevant to this route. They do not prove that all 202 metadata entries become eligible `MixedPrecisionOp.Linear` instances, that every layer satisfies the runtime constraints, or that the model's KSampler forward actually invokes the Kitchen INT8 Linear handler.
+
+**Evidence boundary**
+
+- **Confirmed by source review:** separation of Python and native INT8 interfaces; six-function native API gate; capability clearing when INT8 is unavailable; XPU `int8_linear` constraints; TensorWiseINT8 `aten.linear` handler; Kitchen wrapper's call to OmniXPU Python INT8 API.
+- **Confirmed by independent capability probe:** current Kitchen Registry reports `xpu` for `int8_linear` and the required INT8 operations.
+- **Not confirmed:** a runtime trace showing a Z-Image sampling Linear invocation entering `torch.ops.comfy_kitchen.int8_linear` or the native INT8 kernel. Existing logs showing INT8 ConvRot dequantization and RoPE dispatch do not establish INT8 Linear/GEMM execution.
+
+**Disposition:** the static call chain and provider capability conditions are now sufficiently documented. Keep the quantized-matmul adapter classified as a promising but not yet model-runtime-validated candidate. Do not claim that Z-Image sampling has been proven to execute the native INT8 Linear kernel.
+
 ### 5.5 H3 TE INT8 ConvRoT adapter
 
 This is a separate MiniMax H3 text-encoder integration. The reviewed code modifies MiniMaxH3ClipModel initialization and supplies a custom Linear implementation for a narrow TensorWiseINT8Layout / ConvRoT case under specific inference, device, dtype, LoRA, bias-function, and training-state constraints.
