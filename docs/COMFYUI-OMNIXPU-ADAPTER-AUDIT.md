@@ -78,9 +78,7 @@ No reliable evidence currently attributes the intermittent slowdown to the drive
 
 **Known intermittent performance issue; root cause unknown; not resolved.**
 
-The user chose to stop dedicated reproduction and profiling because the slowdown is unstable and cannot be consistently reproduced. Do not continue requesting targeted slow-run reproduction or additional memory/GPU sampling unless a new, reliably reproducible failure appears during normal use.
-
-The practical plan is to retain representative logs and ordinary-use observations while completing the broader functional integration work. Do not describe the issue as fixed or assign an unproven root cause.
+Dedicated reproduction and profiling did not identify a cause because the slowdown is unstable and cannot be consistently reproduced. The investigation is deferred while higher-priority model/workflow coverage and integration work are completed; it is not cancelled or permanently paused. After those tasks, return to longer-duration observation and targeted diagnosis. In the meantime, retain representative logs and ordinary-use observations. Do not describe the issue as fixed or assign an unproven root cause.
 
 ## 4. OmniXPU master switch and patch lifecycle
 
@@ -329,19 +327,18 @@ The ComfyUI adapter itself has not been exercised in a real model workflow. Stat
 - Do not enable the Attention adapter; use PyTorch SDPA on Windows.
 - Do not enable the LTX rotary adapter as a Z-Image optimization.
 - Keep H3-specific INT8 and FP8 GEMM adapters disabled pending model-specific validation and review.
-- Continue reviewing quantized_matmul as a possible first isolated adapter candidate.
-- Treat intermittent Z-Image slowdowns as a known issue with unknown cause; do not claim resolution or attribution.
+- The source-level audit of all 22 registered components is now complete; see Section 10 for the final disposition. Any runtime adapter test remains a separate, opt-in task.
+- Treat intermittent Z-Image slowdowns as an unresolved follow-up item with unknown cause. Defer its longer observation/diagnosis until broader model/workflow coverage is complete; do not claim resolution or attribution.
 - Keep the original ComfyUI and baseline copy untouched.
 
-## 7. Next work
+## 7. Remaining work and priority
 
-1. Finish the source-level review of quantized_matmul and its interaction with ComfyUI's quantized-format selection.
-2. Select one narrowly scoped adapter and prepare an explicit environment configuration that enables only that adapter.
-3. Before any activation, document the exact environment changes, backup, and rollback procedure and obtain explicit approval.
-4. Validate the selected adapter with a relevant real ComfyUI workflow and logs; distinguish capability checks, dispatch selection, and actual model execution.
-5. Continue broader model/workflow coverage without reopening the unstable slow-run reproduction effort unless a new reproducible failure appears.
+1. Broaden model/workflow coverage using the model assets already available. Record the exact workflow, output correctness, and runtime dispatch evidence; do not download large model families solely to test every model-specific adapter.
+2. If an adapter is relevant to an available model, consider a narrowly scoped runtime test. Explicitly disable unrelated components, document the environment change plus backup/rollback plan, and obtain approval before activation.
+3. After broader functional coverage is complete, return to the intermittent Z-Image Turbo sampler slowdown for longer-duration observation and targeted diagnosis. This remains an unresolved follow-up item, not a cancelled investigation. Earlier tests were inconclusive because the behavior was intermittent and difficult to reproduce.
+4. Long-duration stress, multi-hour memory-leak behavior, and OOM recovery remain unvalidated.
 
-
+Keep the original ComfyUI and baseline copy untouched.
 
 ## 8. Additional adapter source reviews (2026-12-21)
 
@@ -523,5 +520,6 @@ This means successful ComfyUI startup alone is not proof that every requested pa
 - Keep `OMNIXPU_ENABLE=0` as the stable baseline. This disables the optional OmniXPU component patches while leaving the separately registered Kitchen XPU provider available.
 - Do not set `OMNIXPU_ENABLE=1` by itself for testing; most component flags default on under the master switch. Any future adapter test must explicitly disable every unrelated component.
 - No adapter was enabled as part of this audit. No package, dependency, source file, or model was changed.
-- The existing Z-Image Turbo speed variation remains an intermittent issue with unknown cause. The user has explicitly stopped dedicated reproduction/profiling; do not reopen that investigation absent a newly reproducible failure during ordinary use.
-- The next phase is broader model/workflow validation where matching assets already exist, followed by documentation of each test's exact workflow, dispatch evidence, output correctness, and limitations. Do not download large model families solely to make every model-specific adapter testable.
+- The existing Z-Image Turbo speed variation remains intermittent, unresolved, and of unknown cause. Short-batch repeat checks have been performed; the next investigation stage is deliberately deferred until broader model/workflow coverage is complete, after which longer-duration observation and targeted diagnosis should resume.
+- The immediate next phase is broader model/workflow validation using matching assets already available, followed by documentation of exact workflow, dispatch evidence, output correctness, and limitations. Do not download large model families solely to make every model-specific adapter testable.
+- Long-duration stress, multi-hour memory-leak behavior, and OOM recovery remain open validation items.
