@@ -53,6 +53,8 @@ See [B570 runtime validation](docs/b570-runtime-validation.md) for the exact
 software stack, wheel hashes, workflow configuration, run results, dispatch
 evidence, native source trace, warnings, and remaining limitations.
 
+See [ComfyUI integration status](docs/COMFYUI-INTEGRATION-STATUS.md) for the consolidated milestone summary, completed work, remaining model/workflow coverage, and deferred Z-Image slowdown investigation.
+
 See [ComfyUI-OmniXPU adapter audit](docs/COMFYUI-OMNIXPU-ADAPTER-AUDIT.md)
 for the completed static review of all 22 registered components, their individual
 risk/disposition, the Qwen Image 2.1 QKV/cache interaction review, and the
@@ -77,9 +79,11 @@ vendor certification.
 - The B570 was identified with `generic-bmg` / `generic-bmg-v1` and
   `experimental-fallback`; the runtime reported `performance_claim=false`.
   No B570-specific performance claim is made.
-- Other model families, custom nodes, optional adapter patches, AIMDO XPU,
-  DynamicVRAM, long-run stability, and comparative performance remain
-  unvalidated.
+- Broader model families and custom-node coverage, optional adapter runtime
+  paths, AIMDO XPU, DynamicVRAM, long-duration stress, OOM recovery, and
+  comparative performance remain unvalidated. Short-batch SD 1.5 and Z-Image
+  repeat checks have been completed; the intermittent Z-Image slowdown remains
+  unresolved and is scheduled for longer observation after broader coverage.
 - Do not install experimental artifacts into the existing production ComfyUI
   environment before testing them in a separate environment.
 
