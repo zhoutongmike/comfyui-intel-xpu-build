@@ -442,3 +442,86 @@ The current available model set remains limited to SD 1.5, Z-Image Turbo INT8 Co
 | Large Video Preprocess | Disabled | Static review only; no matching model/runtime equivalence tests |
 
 The stable baseline remains `OMNIXPU_ENABLE=0`. No package, model, source file, or runtime configuration was changed during these audits.
+
+
+## 10. Final audit closure (2026-12-21)
+
+This section supersedes the earlier "review in progress" wording in Sections 5–7. The source-level review of all 22 components registered in `patches/COMPONENTS` is now complete. This is a completion of the **static audit**, not a claim that all components were executed on the B570. No optional adapter was enabled during this review.
+
+### 10.1 Complete component disposition
+
+| Registered component | Source-review result | B570/model runtime evidence | Disposition |
+|---|---|---|---|
+| `aimdo_memory_compiler_adapter` | AIMDO Memory Compiler explicitly lacks the required XPU implementation in this environment; the adapter attempts to take over allocator/graph/stream/prefetch/GC lifecycle. | No supported AIMDO XPU provider or native-owner sidecar established; current Torch build is outside the reviewed release compatibility whitelist. | Disabled; high-risk integration boundary. |
+| `quantized_matmul_adapter` | Changes ComfyUI quantized-format eligibility; it does not implement GEMM. The INT8 capability gate and ComfyUI loader/Linear source path were reviewed. | Kitchen capability probes pass, and the Z-Image checkpoint metadata is structurally relevant. No KSampler trace proves a model Linear reached native INT8 GEMM. | Candidate for a future isolated test; not model-runtime validated. |
+| `sparse_attention_adapter` | Primarily relaxes upstream CUDA eligibility to permit XPU while retaining other eligibility checks. It depends on Kitchen Sol and OmniXPU native CUTE/SYCL operations. | Native Sol availability and actual B570 execution were not established; core-only build excludes CUTE FMHA. | Disabled. |
+| `h3_te_int8_cr_adapter` | MiniMax H3 text-encoder-specific INT8 ConvRoT path, not a general INT8 switch. | No matching H3 model/workflow. | Disabled; model-specific. |
+| `attention_adapter` | Windows defaults to PyTorch SDPA; optional CUTE path requires a missing extension, while the reviewed ESIMD route has an FP16 accumulator concern. | No optional attention route tested. | Disabled; retain PyTorch SDPA. |
+| `rotary_adapter` | Targets LTX split-half rotary, not the Z-Image RoPE route. | No LTX model test. | Disabled; model-specific. |
+| `norm_adapter` | Patches eligible normalization operations with fallback behavior. | One LayerNorm first-use path was observed during an SD 1.5 workflow and traced statically to the native binding/ESIMD implementation. RMSNorm and GroupNorm branches remain unverified. | Partial runtime evidence; do not generalize to every norm branch. |
+| `qwen35_gdn_precision` | Narrow Qwen3.5 Gated Delta Net prefill precision patch: eligible L2 normalization intermediates are kept in FP32; decode is not the target path. | Static review only; no Qwen3.5 model test. | Disabled; narrow model-specific precision patch. |
+| `h3_rms_modulation_adapter` | Native H3 RMS modulation path and BF16/segment guards reviewed; native execution errors are not automatically converted to upstream fallback. | No H3 model or B570 runtime validation. | Disabled; model-specific. |
+| `fp8_model_adapter` | Native oneDNN W8A16 FP8 GEMM has independent operator tests, but the ComfyUI interception has unresolved 3D fallback-shape and format-compatibility risks. | Native tests exist; the ComfyUI adapter was not validated in a model workflow. | Disabled. |
+| `int8_ffn_adapter` | Narrow Lumina/OmniGen2 and opt-in Krea2 fused FFN routes; source and native bindings reviewed. | No matching model weights or model-level numerical comparison. | Disabled; model-specific. |
+| `dynamic_vram_boundary_trim` | Targets dynamic ModelPatcher unloading and may interact with AIMDO ModelVBAR. | No ordinary tested workflow was found using the required dynamic patcher; AIMDO XPU behavior is unverified. | Disabled. |
+| `xpu_ram_staging_adapter` | Python-level pinned-memory compatibility shim does not prove AIMDO native HostBuffer or CUDA-stream interfaces accept XPU/SYCL objects. | No native XPU staging validation. | Disabled. |
+| `lora_memory_adapter` | Adds estimated LoRA patch-tensor bytes to ComfyUI memory-release budgets; can trigger earlier unloading or reduce VRAM residency. | No suitable LoRA asset/workflow; estimates are not direct residency measurements. | Disabled; defer until a real LoRA workflow exists. |
+| `writable_weight_adapter` | Passes an XPU SYCL queue pointer into AIMDO file I/O interfaces whose reviewed contract is CUDA-stream-oriented. | Native acceptance/semantics of a SYCL queue are unverified. | Disabled. |
+| `qwen_image21_qkv_adapter` | Reuses ConvRot rotation and rowwise activation quantization once per Q/K/V attention call, then performs three separate weight projections. It has strict BF16/XPU/no-grad/default-Linear/ConvRot/registry guards and does not cache activations across calls. Native execution exceptions do not automatically fall back. | No Qwen Image 2.1 model test. | Disabled; narrow model-specific candidate. |
+| `qwen_image21_cache_adapter` | Rewrites prefix-cache attention/copy and shared `PoseBranchCache` behavior. Its pinned CPU allocation path can bypass ComfyUI's pinned-memory registration/accounting ledger; the prefix-copy path allocates additional full K/V concatenation buffers. | No Qwen Image 2.1 model test. The B570 is reported as unknown SKU/generic-BMG fallback; the adapter's exact device-classifier result was not established. | Disabled; material memory-accounting and device-eligibility uncertainties. |
+| `seedvr_ada_reshape_patch` | Changes SeedVR embedding reshape/modulation behavior; shape semantics and per-sample loop need value-equivalence testing. | No SeedVR model. | Disabled. |
+| `seedvr_capacity_adapter` | Groups large video attention materialization; grouping threshold is not a hard cap for a single oversized window. | No SeedVR model or numerical equivalence test. | Disabled; model-specific candidate. |
+| `large_video_preprocess_adapter` | Applies Lanczos, SeedVR padding, and VAE staging changes as one guarded patch set. Static comparison is encouraging, but output equivalence has not been tested. | No matching SeedVR/video workflow. | Disabled. |
+| `legacy_interpolate_fix` | Globally wraps `torch.nn.functional.interpolate`; every XPU input is copied to CPU for interpolation and copied back. This is a compatibility fallback, not an XPU optimization. | No B570-specific unsupported/interpolation failure established. | Disabled; broad scope and transfer overhead. |
+| `legacy_median_fix` | Replaces XPU dimension-reduction `torch.median`/`torch.nanmedian` with an odd-even compare-exchange network for N ≤ 16 or `torch.sort` for larger N; NaN and unsupported cases fall back. Default tie-index selection is a valid matching position, not necessarily the same tie-break as the original. | The documented pathological slowdown was measured on Arc B60/B70 with Torch 2.10, not this Arc B570 + Torch 2.14.1 stack. No local runtime/performance validation. | Disabled; do not transfer the upstream performance claim to B570. |
+
+### 10.2 Qwen Image 2.1 QKV and cache interaction
+
+The component registry places `qwen_image21_qkv_adapter` immediately before `qwen_image21_cache_adapter`. Inspection of `apply_all_patches()` confirms that it iterates `COMPONENTS` in definition order, loads each enabled component, and invokes its `apply()` function. A failure is recorded for that component and the loop continues.
+
+The two adapters patch different primary functions:
+
+- QKV replaces `qwen.Attention.forward`'s three Q/K/V projection statements while retaining the later normalization, attention patches, RoPE, attention call, and output projection.
+- Cache replaces `qwen.prefix_cached_attention`, modifies shared `PoseBranchCache` methods, and installs the Qwen Image 2.1 model wrapper.
+
+No direct same-function overwrite was found, so the registration order does not reveal an obvious direct collision. This is a static compatibility observation only; their combined runtime behavior has not been tested.
+
+Important QKV constraints and limits:
+
+- Eligible path is restricted to inference on XPU BF16, no-grad, contiguous 3D input, default ComfyUI Linear methods, TensorWise INT8 ConvRoT weights, compatible common group size, no relevant module hooks/functions/scales, and Kitchen registry selection of the XPU INT8 Linear implementation.
+- Rotation and rowwise activation quantization are shared only within one QKV call; each projection still uses its own weight and scale.
+- The adapter checks module hooks and several custom-weight conditions because it bypasses each projection module's ordinary `__call__` path.
+- Native execution failures after the fast path is selected are not caught for automatic per-layer fallback.
+- No Qwen Image 2.1 model is available in the current inventory.
+
+Important Cache constraints and limits:
+
+- The reviewed upstream model path selects/creates a prefix cache, writes per-block prefix K/V, retrieves it on later calls, and prefetches the next block through stream-aware staging. The ordinary `PoseBranchCache` path and externally supplied `PrefixCache` path are distinct.
+- The adapter patches shared `PoseBranchCache.select`/`put` behavior. Because that class is also used by Wan-related code, the shared method patch is not conceptually limited to Qwen Image 2.1, even though the model wrapper is Qwen-specific.
+- The direct `torch.empty(..., pin_memory=True)` allocation path skips ComfyUI's `pin_memory()` registration path when successful. ComfyUI's path performs budget checks, host registration, and `TOTAL_PINNED_MEMORY` ledger updates. The direct allocation is therefore not represented in that ledger and is not released through ComfyUI's matching `unpin_memory()` bookkeeping. PyTorch's pinned allocator may manage its own lifetime, but this audit did not establish that it respects ComfyUI's pinned-memory budget. This is a potential accounting/budget gap, not proof of a crash.
+- The experimental prefix-copy path concatenates prefix and current K/V into new full-size tensors. For BF16, 32 heads, and head dimension 128, the additional K/V storage is approximately `2 × (L_prefix + L_current) × 32 × 128 × 2` bytes, excluding other temporaries.
+- The prefix-copy eligibility requires a recognized BMG device ID and exact tensor/layout/backend conditions. The runtime's generic-BMG/unknown-SKU report does not prove that the adapter's classifier accepts device ID `0xe20c`.
+
+**Disposition:** keep both adapters disabled. QKV is a narrowly guarded candidate, but there is no matching model. Cache has additional host pinned-memory accounting and device-eligibility uncertainties, and its shared cache-method patch broadens its impact beyond Qwen Image 2.1.
+
+### 10.3 Legacy compatibility fixes
+
+**Interpolate:** `legacy_interpolate.py` replaces the `torch.nn.functional.interpolate` module attribute. Calls made through that attribute with an XPU input are transferred to CPU, interpolated using the original function, and transferred back. Functions that imported and retained a separate reference before the patch may not be affected. The patch is global in scope for the module attribute and can impose device-transfer overhead. No B570-specific failure justifying this workaround was established.
+
+**Median:** `legacy_median.py` patches `torch.median` and `torch.nanmedian` only for supported XPU tensors with an explicit non-empty reduction dimension and no `out` argument. Small reductions use a Batcher odd-even network; larger reductions sort along the reduction dimension and select the lower median. NaN-containing floating inputs and unsupported cases use the original functions. The default fast path returns a valid index associated with the selected median value; equal-value tie-breaking may differ. The optional strict-index mode uses `kthvalue`, but has no B570 runtime validation. The source comment's performance basis is Arc B60/B70 with Torch 2.10 and must not be generalized to Arc B570 with Torch 2.14.1.
+
+**Disposition:** keep both legacy fixes disabled unless a concrete failure is reproduced on the current hardware/software stack and a targeted test demonstrates semantic correctness and benefit.
+
+### 10.4 Patch manager ordering and failure isolation
+
+The component table is traversed in its declared tuple order. For each component, a false config flag records `skipped (disabled by env)`; otherwise the module is loaded and its `apply()` is invoked. A successful return is recorded as applied, a false return as skipped, and an exception as failed. Exceptions are caught per component, so a failure in one component does not inherently stop later components from being attempted.
+
+This means successful ComfyUI startup alone is not proof that every requested patch was applied. The component status registry/log must be checked when testing a single adapter.
+
+### 10.5 Final working baseline and next phase
+
+- Keep `OMNIXPU_ENABLE=0` as the stable baseline. This disables the optional OmniXPU component patches while leaving the separately registered Kitchen XPU provider available.
+- Do not set `OMNIXPU_ENABLE=1` by itself for testing; most component flags default on under the master switch. Any future adapter test must explicitly disable every unrelated component.
+- No adapter was enabled as part of this audit. No package, dependency, source file, or model was changed.
+- The existing Z-Image Turbo speed variation remains an intermittent issue with unknown cause. The user has explicitly stopped dedicated reproduction/profiling; do not reopen that investigation absent a newly reproducible failure during ordinary use.
+- The next phase is broader model/workflow validation where matching assets already exist, followed by documentation of each test's exact workflow, dispatch evidence, output correctness, and limitations. Do not download large model families solely to make every model-specific adapter testable.
