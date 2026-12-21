@@ -341,3 +341,104 @@ The ComfyUI adapter itself has not been exercised in a real model workflow. Stat
 4. Validate the selected adapter with a relevant real ComfyUI workflow and logs; distinguish capability checks, dispatch selection, and actual model execution.
 5. Continue broader model/workflow coverage without reopening the unstable slow-run reproduction effort unless a new reproducible failure appears.
 
+
+
+## 8. Additional adapter source reviews (2026-12-21)
+
+The following entries record further read-only source audits in the isolated experiment checkout. They are static findings, not model-workflow validation. No adapter was enabled as part of these reviews.
+
+### 8.1 INT8 FFN adapter
+
+The adapter targets three narrow model families/implementations: Lumina FeedForward, OmniGen2 LuminaFeedForward, and an opt-in Krea2 SwiGLU route. The Lumina/OmniGen2 route requires three eligible TensorWiseINT8Layout weights (w1/w3/w2 or linear_1/linear_3/linear_2), no bias or weight/bias functions, XPU FP16/BF16 inference input, compatible dimensions, and consistent ConvRot metadata. It then uses shared-input INT8 Linear calls, fused SwiGLU, and prequantized down-projection; unsupported cases fall back to the original forward and record a reason.
+
+The Krea2 path is separate and has strict BMG, shape, dtype, contiguity, and no-grad guards. Its fused operation replaces the exact SwiGLU activation/multiply stage only when those guards pass.
+
+The native API symbols, Python wrappers, C++ bindings, and ESIMD fused rowwise quantization implementation were inspected. The fused quantize path recomputes the rounded SwiGLU value for scale and quantization passes to avoid materializing a full floating-point intermediate. The native fused operation's FP16 handling clamps/normalizes exceptional values in a manner intended to match Lumina's FP16 clamp behavior. This is source-level evidence; no model runtime route or numerical comparison was performed.
+
+The current model inventory has no Lumina, OmniGen2, or Krea2 weights. **Disposition:** retain as a model-specific candidate, but keep disabled and do not test without a matching model.
+
+### 8.2 DynamicVRAM boundary adapter
+
+This Windows-only adapter wraps `comfy.model_management.load_models_gpu`. Its trim pass is gated on the requested model patchers all reporting `is_dynamic()`; it walks currently loaded models and calls `partially_unload` to address a calculated memory shortfall. It may also scope AIMDO's inference-memory budget around the original loader.
+
+The inspected ComfyUI `ModelPatcher.is_dynamic()` returns false; `ModelPatcherDynamic` returns true. The visible standard construction site found in the checkout is `writable_model()`; no ordinary SD 1.5 or Z-Image loading path was found constructing a dynamic patcher. This does not exclude indirect use by custom nodes.
+
+The dynamic patcher's `partially_unload()` uses AIMDO ModelVBAR and may restore loaded backups. The current installation has no AIMDO XPU provider, and the XPU behavior of this VBAR path has not been established. **Disposition:** keep disabled. No applicable dynamic model workflow or verified AIMDO XPU backend is currently available.
+
+### 8.3 XPU RAM staging adapter
+
+The adapter attempts to expose ComfyUI's pinned-host-memory staging path to discrete Intel XPU. It sets a Windows pinned-memory budget derived from 40% of host RAM (about 6.4 GiB on the current 16 GiB system); this is a budget, not proof of immediate physical allocation.
+
+The adapter substitutes a compatibility object whose `cudaHostRegister` and `cudaHostUnregister` methods return success for ComfyUI's registration calls. The reviewed ComfyUI pinning path then records pinned-memory accounting. However, AIMDO's HostBuffer implementation has separate native registration/read/write APIs, and its stream parameters are documented as CUDA streams. AIMDO's vendor detection recognizes CUDA/ROCm but not Torch +XPU, and its implementation map has no XPU backend.
+
+Consequently, the adapter's compatibility shim at the ComfyUI pinning layer does not establish that AIMDO's native HostBuffer operations or stream handling are XPU-compatible. The current 16 GiB host-RAM capacity is also a practical constraint. **Disposition:** keep disabled; do not infer full XPU staging support from the successful Python-level shim alone.
+
+### 8.4 LoRA memory accounting adapter
+
+The adapter caches aligned byte-size estimates for tensors held in model patch entries, deduplicates tensors by identity, and adds the resulting budget to both `memory_required` and `minimum_memory_required` passed to `load_models_gpu`. It wraps LoRA loading to record newly introduced patch tensors and wraps model loading to add the cached estimate and optionally capture XPU memory snapshots.
+
+Static inspection of ComfyUI's loader confirms these arguments affect memory-release targets and the calculation of low-VRAM model memory. Therefore, the adapter can cause earlier model unloading or reduce the amount of model weight retained in VRAM. Its estimate represents patch tensor payload/staging accounting; it is not a direct measurement of actual XPU residency, AIMDO HostBuffer allocation, or peak temporary memory.
+
+The current model inventory does not include a usable LoRA test asset. **Disposition:** keep disabled and retain as a candidate for a future real-LoRA workflow; no reason to download a LoRA solely for this audit.
+
+### 8.5 Writable Weight adapter
+
+The adapter patches ComfyUI's tensor file-slice read/write functions and `WritableWeight.writeback`, translating stream access to an XPU SYCL queue pointer. The inspected ComfyUI functions pass stream values into AIMDO native HostBuffer file read/write routines whose Python wrappers and comments describe CUDA-stream parameters. AIMDO's control layer has no XPU implementation and detects Torch +XPU as an unknown vendor.
+
+A Python-level replacement of the stream pointer with `stream.sycl_queue` does not establish that the underlying AIMDO native library accepts or correctly interprets a SYCL queue. Also, constructing a `WritableWeight` does not itself prove that file-backed writeback is used; the reviewed access path invokes writeback only under specific write/signature conditions.
+
+**Disposition:** keep disabled. The native stream contract and AIMDO XPU support are unverified, and current model workflows do not establish a need for this path.
+
+### 8.6 Qwen Image 2.1 cache adapter
+
+The adapter modifies Qwen Image 2.1 / shared Wan cache behavior, including prefix-cache guards and pinned CPU cache writes. Its experimental prefix-input copy path has additional requirements: an eligible attention backend, no conflicting attention/compile/patch overrides, BMG target, exact BF16 XPU tensor shapes/strides/alignment, and a recognized BMG device ID.
+
+The reviewed upstream code confirms that Qwen Image 2.1 prefix-cache slots can use `WritableWeight`, while the shared `PoseBranchCache` also stores ordinary tensors and uses asynchronous stream-based prefetch/cast operations. These are related cache mechanisms but not one identical file-backed WritableWeight path. The adapter's pinned-write modification does not by itself prove the complete asynchronous prefetch lifecycle is XPU-safe.
+
+The current device probe reported physical SKU unknown/generic-BMG fallback; the adapter's own device-classifier result has not been separately established. The model inventory contains no Qwen Image 2.1 weights. **Disposition:** keep disabled; defer until a matching model and a verified device-classifier/cache execution path are available.
+
+### 8.7 SeedVR capacity and Ada reshape patches
+
+The SeedVR capacity adapter groups eligible large video-window attention materialization into smaller groups. Its reviewed guards include a 4 GiB estimated attention threshold and a 256 MiB grouping target; the latter is not a hard cap for a single oversized window. It retains the existing attention backend and projections, but grouped execution and text-output aggregation have not been compared numerically against the original path. The guard is not explicitly XPU-only.
+
+The SeedVR Ada patch changes embedding reshape interpretation and replaces token-wise `repeat_interleave` with per-sample modulation using `hid_len.tolist()`. This may reduce an expanded intermediate, but the changed reshape semantics require validation against the actual embedding layout. Converting lengths to a Python list may synchronize an XPU tensor, and the per-sample loop changes execution granularity.
+
+No SeedVR model is present in the current inventory. **Disposition:** keep both patches disabled. The capacity patch remains a candidate for a matching large-video workload; the Ada patch requires shape/value equivalence validation before any performance evaluation.
+
+### 8.8 Large Video Preprocess adapter
+
+This adapter applies three source-guarded patches as a unit: Lanczos resizing, SeedVR2 padding, and VAE CPU-to-XPU staging. Its `apply()` path checks all three upstream source contracts before patching; it does not expose an independent per-branch activation switch.
+
+**Lanczos:** comparison against the current ComfyUI 0.47.0 `comfy.utils.lanczos()` confirms matching 4D grayscale squeeze and multi-channel dimension movement, PIL/NumPy uint8 conversion, PIL Lanczos resize, HWC-to-CHW conversion for color output, and final device/dtype conversion. The adapter changes result assembly from a list plus `torch.stack` to a preallocated result filled frame by frame. This is a plausible reduction in intermediate allocation, but pixel-for-pixel equivalence and unusual input-layout cases have not been runtime-tested.
+
+**SeedVR2 padding:** static comparison found matching channel truncation, batch normalization, clamping, right/bottom zero padding to multiples of 16, temporal padding to a 4n+1 frame count by repeating the last frame, and BTHWC output layout. The adapter uses preallocation/copy rather than the original pad/repeat/cat sequence. No runtime tensor-equivalence test has been performed.
+
+**VAE staging:** the upstream `VAE._encode_tiled_owned()` preprocesses the complete CPU tensor, casts it, transfers it to the VAE device, and calls `encode_tiled` once. The adapter allocates a full destination staging tensor on the XPU, processes CPU input in temporal groups, copies each processed group into the staging tensor, then calls `encode_tiled` once. The inspected `process_input` assignments in the relevant VAE initialization paths are identity or elementwise scaling, for which temporal grouping is mathematically compatible. This reduces the size of intermediate CPU-to-XPU transfer groups, but it does not remove the full destination staging tensor or the VAE's activation peak. The 256 MiB group target is an estimate, not a hard cap. No runtime value comparison or model workflow has been performed.
+
+The current inventory contains no SeedVR or Qwen Image 2.1 model. **Disposition:** keep the combined adapter disabled. Static review found no obvious semantic mismatch in the reviewed padding and VAE branches; Lanczos source-level behavior also matches the upstream transformations. These findings are not a substitute for runtime equivalence testing.
+
+### 8.9 Model inventory and practical testability
+
+The current available model set remains limited to SD 1.5, Z-Image Turbo INT8 ConvRot, and its Qwen3 4B FP8 text encoder. There are no matching Lumina/OmniGen2/Krea2, MiniMax H3, Qwen Image 2.1, or SeedVR weights, and no LoRA test asset has been identified. This limits the number of adapters that can be meaningfully validated without introducing new model downloads.
+
+## 9. Updated adapter disposition
+
+| Adapter / area | Current disposition | Main reason |
+|---|---|---|
+| Norm | One LayerNorm route has runtime evidence; other branches unverified | Keep isolated from unrelated adapters |
+| Rotary | Disabled | LTX-specific, not Z-Image RoPE |
+| Attention | Disabled | Keep PyTorch SDPA; CUTE binary unavailable and ESIMD concerns |
+| Quantized matmul | Candidate for a carefully isolated test | Capability and source chain established; model Linear runtime route not yet proven |
+| INT8 FFN | Disabled; model-specific candidate | No matching model weights |
+| FP8 GEMM | Disabled | ComfyUI adapter fallback/shape risks remain |
+| H3 TE INT8 ConvRoT | Disabled | No MiniMax H3 workflow |
+| DynamicVRAM boundary | Disabled | No normal dynamic-patcher workload found; no AIMDO XPU backend |
+| XPU RAM staging | Disabled | AIMDO native HostBuffer/stream XPU contract unverified |
+| LoRA memory accounting | Disabled; future LoRA candidate | No LoRA workflow; accounting is estimated rather than measured residency |
+| Writable Weight | Disabled | AIMDO native file I/O stream contract not established for SYCL |
+| Qwen Image 2.1 cache | Disabled | No matching model; cache/pinned async path unverified |
+| SeedVR capacity | Disabled; future model candidate | No SeedVR model; grouped output not numerically compared |
+| SeedVR Ada reshape | Disabled | No SeedVR model; reshape semantics need value validation |
+| Large Video Preprocess | Disabled | Static review only; no matching model/runtime equivalence tests |
+
+The stable baseline remains `OMNIXPU_ENABLE=0`. No package, model, source file, or runtime configuration was changed during these audits.
