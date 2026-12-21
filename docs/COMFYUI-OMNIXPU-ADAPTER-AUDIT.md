@@ -1,8 +1,8 @@
 # ComfyUI-OmniXPU adapter audit and runtime observations
 
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-21  
 **Environment:** isolated Windows ComfyUI 0.47.0 / Intel Arc B570  
-**Status:** Kitchen XPU provider integration and selected model paths have runtime evidence. Optional OmniXPU adapters are being reviewed individually; the master switch remains disabled in the current stable baseline. This document records source-review findings separately from runtime validation.
+**Status:** Static source review of all 22 registered OmniXPU components is complete. Selected Kitchen XPU and model paths have runtime evidence; most optional adapters remain untested in real model workflows and disabled in the stable baseline. This document keeps static findings separate from runtime validation.
 
 ## 1. Scope and safety boundary
 
