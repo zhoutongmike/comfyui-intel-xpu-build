@@ -105,9 +105,9 @@ The plugin's top-level initialization sequence is:
 
 A repository-wide search found one call site for apply_all_patches() plus the function definition. Normal plugin initialization therefore calls the patch manager once. This is not an absolute hot-reload guarantee: the plugin loader creates and executes modules again, and individual adapters do not all have their own idempotence markers. The FP8 adapter in particular has no explicit repeat-patch marker. No duplicate patching was observed in the normal startup flow.
 
-## 5. Adapter audit summary
+## 5. Adapter audit summary (historical snapshot)
 
-The findings below distinguish runtime observations from static source review. Unless explicitly stated as runtime-tested, an adapter should be treated as not validated in a real ComfyUI model workflow.
+This section and its earlier per-adapter subsections are retained as the chronological audit record. Their interim status and next-work wording are superseded by the completed 22-component disposition in Section 10. The findings below distinguish runtime observations from static source review. Unless explicitly stated as runtime-tested, an adapter should be treated as not validated in a real ComfyUI model workflow.
 
 | Adapter / area | Current assessment | Evidence status |
 |---|---|---|
@@ -320,7 +320,7 @@ The ComfyUI adapter itself has not been exercised in a real model workflow. Stat
 
 **Disposition:** do not enable FP8 GEMM adapter in the current baseline. Preserve the native standalone FP8 test results, but defer ComfyUI adapter activation until fallback shape and format handling are addressed and the mixed-precision path is reviewed/tested.
 
-## 6. Current working decisions
+## 6. Current working decisions (updated after audit closure)
 
 - Keep OMNIXPU_ENABLE=0 as the stable baseline while continuing to use the Kitchen XPU provider.
 - Do not enable all OmniXPU adapters together.
