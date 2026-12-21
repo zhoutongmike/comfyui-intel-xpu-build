@@ -1,7 +1,7 @@
 # Intel Arc B570 hardware validation log
 
-**Status:** representative operator-level validation completed; ComfyUI integration is the next phase. This document records only tests actually run on physical hardware.  
-**Last updated:** 2026-12-08  
+**Status:** representative standalone native-operator validation completed. ComfyUI integration and workflow results are documented separately in `COMFYUI-INTEGRATION-STATUS.md` and `b570-runtime-validation.md`. This document records only tests actually run on physical hardware.  
+**Last updated:** 2026-12-21  
 **Test scope:** native `omni_xpu_kernel` wheel smoke and numerical checks. This is not a claim that all OmniXPU operators or the full ComfyUI integration are supported.
 
 ## 1. Test platform
@@ -188,25 +188,26 @@ Not established:
 - Performance, stability under long workloads, or memory-pressure behavior. These will be observed during ordinary ComfyUI use rather than claimed from the current operator tests.
 - B570-specific optimization; the runtime currently reports a generic BMG experimental fallback and disallows performance claims.
 - CUTE / FMHA support (CUTE was excluded from this build).
-- Integration with `comfy_kitchen`, AIMDO, `ComfyUI-OmniXPU`, or any end-to-end ComfyUI workflow.
+- Full compatibility with every `comfy_kitchen` operator, AIMDO XPU integration, every `ComfyUI-OmniXPU` adapter, or arbitrary end-to-end ComfyUI workflow. Scoped Kitchen-provider and ComfyUI workflow integration has since been validated separately; see `b570-runtime-validation.md`.
 - Compatibility with other Battlemage GPUs or other driver/runtime versions.
 
-## 6. Remaining work and next phase
+## 6. Remaining work and relationship to ComfyUI integration
 
-The representative standalone operator-validation phase is now considered complete for the current project milestone. Testing every exported operator, shape, dtype, and layout is out of scope.
+The representative standalone operator-validation phase is complete for the current project milestone. Testing every exported operator, shape, dtype, and layout remains out of scope.
 
-Not tested or not established (explicitly not a pass):
+The following native-operator limitations remain:
 
 - Statistical unbiasedness and long-run RNG quality of FP8 stochastic rounding.
-- Non-contiguous FP8 GEMM tensors: the tested API explicitly rejects non-contiguous activation and weight tensors with contiguity errors. No automatic internal copy/contiguous conversion was verified.
-- 3D or higher-rank activation input to `try_onednn_w8a16_fp8`: the tested entry point explicitly requires a 2D `[M, K]` activation. Flattening/batching must be handled by the caller if needed; this behavior was not tested as an integrated workflow.
-- FP8 GEMM shapes outside the recorded M sweep and previously recorded K/N combinations, including larger K, other N values, and all possible boundary conditions.
-- Other native operator families (for example attention/FMHA, RoPE, softmax, and operators not yet shown to be required by the target ComfyUI integration).
-- CUTE / FMHA support; CUTE was excluded from this build.
-- Long-duration workload stability, repeated workflow reliability, memory-pressure behavior, and comparative performance.
-- End-to-end integration with `comfy_kitchen`, AIMDO, `ComfyUI-OmniXPU`, or a complete ComfyUI workflow.
+- Non-contiguous FP8 GEMM tensors: the tested API explicitly rejects non-contiguous activation and weight tensors.
+- 3D or higher-rank activation input to `try_onednn_w8a16_fp8`: the tested entry point requires a 2D `[M, K]` activation.
+- FP8 GEMM shapes outside the recorded M sweep and previously recorded K/N combinations.
+- Other native operator families not shown to be required by the tested ComfyUI workflows, including CUTE/FMHA.
+- Long-duration native workload stability, memory-pressure behavior, and comparative performance.
+- Compatibility with other Battlemage GPUs or other driver/runtime versions.
 
-Next phase: investigate the actual dependency and dispatch path of the ComfyUI integration components, then validate a real workflow on the B570. Stability and performance observations will primarily come from normal use: retain logs for errors, note representative workflow/model/settings and generation time, and observe VRAM/system RAM behavior. Dedicated stress scripts are not currently planned; targeted reproduction can be added if a real issue appears.
+**ComfyUI integration is no longer the next phase:** scoped integration with the matching Kitchen XPU provider and end-to-end SD 1.5 / Z-Image Turbo workflows has since been completed on the B570. See `b570-runtime-validation.md` for the actual runtime evidence and its limits, and `COMFYUI-INTEGRATION-STATUS.md` for the consolidated project status.
+
+Remaining project work includes broader model/workflow coverage and, after that work, a longer observation/diagnosis effort for the intermittent Z-Image Turbo sampler slowdown. Short-batch repeat checks have already been performed; long-duration stress, multi-hour memory-leak behavior, and OOM recovery have not. The slowdown remains unresolved with unknown cause and is deferred until the other functional coverage is addressed.
 
 A build or import success must not be presented as an operator runtime pass. Unsupported layouts/ranks above are interface constraints observed in this test, not evidence of a B570 hardware failure.
 
