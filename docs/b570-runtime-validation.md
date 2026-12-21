@@ -261,4 +261,17 @@ The same DEBUG log contained two Kitchen records selecting the XPU backend for `
 - Per-kernel runtime profiling proving which exact native kernel variant was launched for each individual call.
 - The numerical cause of the small CPU/XPU rowwise quantization differences described above.
 
-The next useful validation steps are to run additional workflows/models relevant to intended usage, then perform a longer repeated-generation and memory-recovery test. Performance benchmarking should follow only after the functional coverage and stability baseline are broader.
+## Repeat-generation observations and unresolved Z-Image slowdown
+
+Short-batch repeat checks have since been completed in the same isolated environment:
+
+- **SD 1.5:** five consecutive generations completed, each at approximately 2.1 seconds.
+- **Z-Image Turbo INT8:** eight consecutive same-prompt generations completed. Sampler time varied substantially between fast and slow runs; the behavior was intermittent rather than consistently reproducible.
+
+Earlier Z-Image observations included KSampler durations ranging from roughly 6–10 seconds to several minutes for the same 1024 × 1024 / 8-step workload. The official template also showed the behavior. Existing comparisons and a short resource snapshot did not establish a cause. See the dedicated performance-instability record in [the adapter audit](COMFYUI-OMNIXPU-ADAPTER-AUDIT.md#3-intermittent-z-image-turbo-performance-instability) for the detailed run observations and evidence limits.
+
+**Status: unresolved follow-up item; investigation deferred, not cancelled.** The earlier rounds of reproduction were inconclusive because the slowdown was difficult to trigger consistently. Priority is currently given to broader model/workflow coverage and the remaining integration work. After those tasks, return to longer-duration observation and targeted diagnosis. Do not claim the issue is fixed or attribute it to the driver, memory pressure, Kitchen, OmniXPU, or a particular kernel without new evidence.
+
+**Still not tested:** multi-hour stress, long-duration memory-leak behavior, and recovery after out-of-memory conditions. The short repeat checks above do not establish those properties.
+
+The next project steps are to broaden workflows/models relevant to intended usage, then return to the Z-Image slowdown for a longer observation window. Performance benchmarking should follow only after functional coverage and stability evidence are broader.
