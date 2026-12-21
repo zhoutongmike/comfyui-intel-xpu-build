@@ -54,8 +54,11 @@ software stack, wheel hashes, workflow configuration, run results, dispatch
 evidence, native source trace, warnings, and remaining limitations.
 
 See [ComfyUI-OmniXPU adapter audit](docs/COMFYUI-OMNIXPU-ADAPTER-AUDIT.md)
-for the current optional-adapter source review, single-adapter test strategy,
-and intermittent Z-Image performance-instability record.
+for the completed static review of all 22 registered components, their individual
+risk/disposition, the Qwen Image 2.1 QKV/cache interaction review, and the
+intermittent Z-Image performance-instability record. Static review completion
+does not mean all adapters were runtime-tested; the stable baseline keeps
+`OMNIXPU_ENABLE=0` while retaining the separate Kitchen XPU provider.
 
 **Scope:** this demonstrates that the B570 can run ComfyUI and complete this
 specific Z-Image Turbo INT8 workflow with the pinned stack. It is not a claim
