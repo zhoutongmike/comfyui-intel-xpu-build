@@ -232,7 +232,7 @@ jobs:
           prerelease: true
           generate_release_notes: true
           files: |
-            ${{ runner.temp }}\\omni-build\\wheels\\*.whl
-            ${{ runner.temp }}\\omni-build\\wheels\\SHA256SUMS.txt
-            ${{ runner.temp }}\\omni-build\\wheels\\build-metadata.json
-            ${{ runner.temp }}\\omni-build\\wheels\\wheel-contents.txt
+            ${{ runner.temp }}/omni-build/wheels/*.whl
+            ${{ runner.temp }}/omni-build/wheels/SHA256SUMS.txt
+            ${{ runner.temp }}/omni-build/wheels/build-metadata.json
+            ${{ runner.temp }}/omni-build/wheels/wheel-contents.txt
