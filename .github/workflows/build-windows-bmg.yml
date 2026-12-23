@@ -14,7 +14,7 @@ on:
       - ".github/workflows/build-windows-bmg.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: windows-bmg-wheel-${{ github.ref }}
@@ -33,7 +33,7 @@ jobs:
       INTEL_DLE_INSTALLER: "intel-deep-learning-essentials-2026.1.0.196_offline.exe"
       INTEL_ONEAPI_VERSION: "2026.1"
       ONEDNN_COMMIT: "6db5f1ba860ca8f65c3f65c4498ad867e9642447"
-      OMNI_SOURCE_COMMIT: "3f107f5a1ef18596d525ae37357db30ede235179"
+      OMNI_SOURCE_COMMIT: "967cc5ad163b63eca9ac20aaa0d9f81b558e2096"
 
     steps:
       - name: Checkout build repository
@@ -203,6 +203,8 @@ jobs:
           @{
             source_repository = "https://github.com/intel/llm-scaler"
             source_commit = $env:OMNI_SOURCE_COMMIT
+            build_run_id = "${{ github.run_id }}"
+            build_run_number = "${{ github.run_number }}"
             torch_version = $env:TORCH_VERSION
             python = "3.13.14 x64"
             xpu_target = "bmg"
@@ -221,3 +223,16 @@ jobs:
           path: ${{ runner.temp }}\omni-build\wheels\*
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish experimental GitHub prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: bmg-build-${{ github.run_id }}
+          name: "Windows BMG wheel build ${{ github.run_number }}"
+          prerelease: true
+          generate_release_notes: true
+          files: |
+            ${{ runner.temp }}\\omni-build\\wheels\\*.whl
+            ${{ runner.temp }}\\omni-build\\wheels\\SHA256SUMS.txt
+            ${{ runner.temp }}\\omni-build\\wheels\\build-metadata.json
+            ${{ runner.temp }}\\omni-build\\wheels\\wheel-contents.txt
