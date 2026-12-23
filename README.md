@@ -7,7 +7,7 @@ It does not install anything on the owner's PC.
 ## Current build target
 
 - Intel `llm-scaler` source: pinned commit
-  `3f107f5a1ef18596d525ae37357db30ede235179` (2026-12-04).
+  `967cc5ad163b63eca9ac20aaa0d9f81b558e2096` (2026-12-22).
 - `omni_xpu_kernel`: source version `0.2.0-b4`.
 - Python: 3.13 x64.
 - PyTorch: `2.14.1+xpu` (the user's current official ComfyUI stack).
@@ -27,14 +27,19 @@ This workflow is an experimental build attempt, not a vendor-validated binary.
 Open **Actions → Build Windows BMG wheel → Run workflow**. A push to `main`
 that changes the workflow also starts a build.
 
-The resulting artifact is named `omni-xpu-kernel-windows-bmg`. It contains the
-wheel, SHA256 manifest, build metadata, and a wheel file listing.
+The workflow uploads an Actions artifact named `omni-xpu-kernel-windows-bmg` and,
+after validation succeeds, publishes the same wheel, SHA256 manifest, build
+metadata, and wheel file listing as an **experimental GitHub prerelease**.
+Each run receives a unique build-number tag. The release is persistent; the
+Actions artifact remains a short-term convenience.
 
 ## Runtime validation
 
-The Windows BMG wheel, matching Kitchen XPU provider, and ComfyUI-OmniXPU
-LayerNorm path have now been exercised on an actual Intel Arc B570 in an
-isolated ComfyUI 0.47.0 environment.
+An earlier Windows BMG wheel built from the previous pinned source, together
+with the matching Kitchen XPU provider and ComfyUI-OmniXPU LayerNorm path, was
+exercised on an actual Intel Arc B570 in an isolated ComfyUI 0.47.0 environment.
+The updated upstream source pin in this build still requires a fresh B570 runtime
+check before its binary can be considered validated.
 
 - Independent Kitchen XPU operator tests passed for the tested FP16 Linear,
   INT8 matrix multiplication, and prequantized INT8 Linear cases.
@@ -73,8 +78,9 @@ vendor certification.
   wheel, but cannot prove that it loads or runs on the B570.
 - The first build deliberately excludes the CUTE FMHA extension. It is not a
   complete OmniXPU/ComfyUI deployment and does not include Kitchen/AIMDO
-  providers or the ComfyUI adapter.
-- The validated runtime uses the matching `comfy-kitchen` 0.2.41 and
+  providers or the ComfyUI adapter. GitHub-hosted CI has no Intel Arc GPU, so a
+  successful build/release proves compilation and packaging only, not B570 runtime.
+- The previously validated runtime used the matching `comfy-kitchen` 0.2.41 and
   `comfy-kitchen-xpu-runtime` 0.2.41 pair. Do not upgrade one independently.
 - The B570 was identified with `generic-bmg` / `generic-bmg-v1` and
   `experimental-fallback`; the runtime reported `performance_claim=false`.
