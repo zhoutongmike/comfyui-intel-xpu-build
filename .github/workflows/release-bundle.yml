@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: experimental-bundle-\${{ github.ref }}-\${{ inputs.version }}
+  group: experimental-bundle-${{ github.ref }}-${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
@@ -31,14 +31,14 @@ jobs:
     name: Build OmniXPU kernel
     uses: ./.github/workflows/build-windows-bmg.yml
     with:
-      torch_version: \${{ inputs.torch_version }}
+      torch_version: ${{ inputs.torch_version }}
 
   build-kitchen:
     name: Build Kitchen XPU provider
     uses: ./.github/workflows/build-kitchen-xpu-provider.yml
     with:
-      kitchen_commit: \${{ inputs.kitchen_commit }}
-      torch_version: \${{ inputs.torch_version }}
+      kitchen_commit: ${{ inputs.kitchen_commit }}
+      torch_version: ${{ inputs.torch_version }}
       xpu_target: bmg
 
   publish:
@@ -51,9 +51,9 @@ jobs:
     permissions:
       contents: write
     env:
-      BUNDLE_VERSION: \${{ inputs.version }}
-      TORCH_VERSION: \${{ inputs.torch_version }}
-      EXPECTED_KITCHEN_COMMIT: \${{ inputs.kitchen_commit }}
+      BUNDLE_VERSION: ${{ inputs.version }}
+      TORCH_VERSION: ${{ inputs.torch_version }}
+      EXPECTED_KITCHEN_COMMIT: ${{ inputs.kitchen_commit }}
       XPU_TARGET: bmg
 
     steps:
@@ -201,9 +201,9 @@ jobs:
       - name: Publish the unified GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v\${{ inputs.version }}
-          target_commitish: \${{ github.sha }}
-          name: "ComfyUI Intel XPU Experimental Bundle \${{ inputs.version }}"
+          tag_name: v${{ inputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: "ComfyUI Intel XPU Experimental Bundle ${{ inputs.version }}"
           prerelease: false
           make_latest: true
           generate_release_notes: true
@@ -219,9 +219,9 @@ jobs:
             validation, or a claim of complete ComfyUI compatibility.
 
             - Python: CPython 3.13 x64
-            - PyTorch XPU: \${{ inputs.torch_version }}
+            - PyTorch XPU: ${{ inputs.torch_version }}
             - OmniXPU target: BMG (core-only; CUTE disabled)
-            - Kitchen XPU provider source: \${{ inputs.kitchen_commit }}
+            - Kitchen XPU provider source: ${{ inputs.kitchen_commit }}
 
             Review \`release-manifest.json\`, both build metadata files, and
             \`provider-manifest.json\` before installation. Test only in an isolated
