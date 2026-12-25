@@ -1,0 +1,237 @@
+name: Release experimental bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Bundle version without the leading v
+        required: true
+        default: "0.1.0"
+        type: string
+      torch_version:
+        description: Exact PyTorch XPU version shared by both builds
+        required: true
+        default: "2.14.1+xpu"
+        type: string
+      kitchen_commit:
+        description: Exact comfy-kitchen-xpu source commit
+        required: true
+        default: "f0c819df483e7db89da8535b1e0d6e2f80eb91fa"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: experimental-bundle-\${{ github.ref }}-\${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  build-kernel:
+    name: Build OmniXPU kernel
+    uses: ./.github/workflows/build-windows-bmg.yml
+    with:
+      torch_version: \${{ inputs.torch_version }}
+
+  build-kitchen:
+    name: Build Kitchen XPU provider
+    uses: ./.github/workflows/build-kitchen-xpu-provider.yml
+    with:
+      kitchen_commit: \${{ inputs.kitchen_commit }}
+      torch_version: \${{ inputs.torch_version }}
+      xpu_target: bmg
+
+  publish:
+    name: Validate and publish one release bundle
+    needs:
+      - build-kernel
+      - build-kitchen
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      BUNDLE_VERSION: \${{ inputs.version }}
+      TORCH_VERSION: \${{ inputs.torch_version }}
+      EXPECTED_KITCHEN_COMMIT: \${{ inputs.kitchen_commit }}
+      XPU_TARGET: bmg
+
+    steps:
+      - name: Validate release version and ensure tag is unused
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$BUNDLE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid bundle version: $BUNDLE_VERSION"
+            exit 1
+          fi
+          if [[ ! "$EXPECTED_KITCHEN_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "kitchen_commit must be a lowercase 40-character Git SHA"
+            exit 1
+          fi
+          tag="v$BUNDLE_VERSION"
+          existing="$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag")"
+          if [[ -n "$existing" ]]; then
+            echo "Refusing to overwrite existing tag $tag"
+            exit 1
+          fi
+          echo "Release tag $tag is available."
+
+      - name: Download Kernel build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: omni-xpu-kernel-windows-bmg
+          path: bundle/kernel
+
+      - name: Download Kitchen provider build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kitchen-xpu-provider-windows-bmg
+          path: bundle/kitchen
+
+      - name: Validate matching metadata and assemble release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import shutil
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          root = Path("bundle")
+          kernel_dir = root / "kernel"
+          kitchen_dir = root / "kitchen"
+          dist = root / "dist"
+          dist.mkdir(parents=True, exist_ok=True)
+
+          def one_file(folder, pattern):
+              matches = sorted(folder.glob(pattern))
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected exactly one {pattern} in {folder}; found {len(matches)}")
+              return matches[0]
+
+          kernel_wheel = one_file(kernel_dir, "omni_xpu_kernel-*-cp313-cp313-win_amd64.whl")
+          kitchen_wheel = one_file(kitchen_dir, "comfy_kitchen-0.2.41-py3-none-any.whl")
+          provider_wheel = one_file(kitchen_dir, "comfy_kitchen_xpu_runtime-0.2.41-py3-none-any.whl")
+
+          kernel_meta = json.loads((kernel_dir / "build-metadata.json").read_text(encoding="utf-8-sig"))
+          kitchen_meta = json.loads((kitchen_dir / "build-metadata.json").read_text(encoding="utf-8-sig"))
+          provider_manifest = json.loads((kitchen_dir / "provider-manifest.json").read_text(encoding="utf-8-sig"))
+
+          expected_torch = os.environ["TORCH_VERSION"]
+          expected_target = os.environ["XPU_TARGET"]
+          expected_kitchen_commit = os.environ["EXPECTED_KITCHEN_COMMIT"]
+          expected_run_id = os.environ["GITHUB_RUN_ID"]
+          expected_repo_commit = os.environ["GITHUB_SHA"]
+
+          checks = {
+              "kernel torch": (kernel_meta.get("torch_version"), expected_torch),
+              "kitchen torch": (kitchen_meta.get("torch_version_manifest_only"), expected_torch),
+              "kernel target": (kernel_meta.get("xpu_target"), expected_target),
+              "kitchen target": (kitchen_meta.get("xpu_target_manifest_only"), expected_target),
+              "kernel run id": (str(kernel_meta.get("build_run_id")), expected_run_id),
+              "kitchen run id": (str(kitchen_meta.get("build_run_id")), expected_run_id),
+              "kernel repository commit": (kernel_meta.get("repository_commit"), expected_repo_commit),
+              "kitchen repository commit": (kitchen_meta.get("repository_commit"), expected_repo_commit),
+              "Kitchen source commit": (kitchen_meta.get("kitchen_commit"), expected_kitchen_commit),
+              "provider source commit": (provider_manifest.get("source", {}).get("revision"), expected_kitchen_commit),
+              "provider torch": (provider_manifest.get("runtime", {}).get("torch_version"), expected_torch),
+          }
+          failures = [f"{name}: got {actual!r}, expected {expected!r}"
+                      for name, (actual, expected) in checks.items() if actual != expected]
+          if failures:
+              raise SystemExit("Bundle metadata mismatch:\n" + "\n".join(failures))
+
+          wheels = [kernel_wheel, kitchen_wheel, provider_wheel]
+          hashes = {}
+          for wheel in wheels:
+              digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+              hashes[wheel.name] = digest
+              shutil.copy2(wheel, dist / wheel.name)
+
+          (dist / "SHA256SUMS.txt").write_text(
+              "".join(f"{digest}  {name}\n" for name, digest in sorted(hashes.items())),
+              encoding="utf-8",
+          )
+          shutil.copy2(kernel_dir / "build-metadata.json", dist / "kernel-build-metadata.json")
+          shutil.copy2(kitchen_dir / "build-metadata.json", dist / "kitchen-build-metadata.json")
+          shutil.copy2(kitchen_dir / "provider-manifest.json", dist / "provider-manifest.json")
+          if (kernel_dir / "wheel-contents.txt").exists():
+              shutil.copy2(kernel_dir / "wheel-contents.txt", dist / "kernel-wheel-contents.txt")
+
+          manifest = {
+              "bundle": {
+                  "name": "ComfyUI Intel XPU Experimental Bundle",
+                  "version": os.environ["BUNDLE_VERSION"],
+                  "tag": "v" + os.environ["BUNDLE_VERSION"],
+                  "experimental": True,
+                  "created_utc": datetime.now(timezone.utc).isoformat(),
+              },
+              "build": {
+                  "repository": os.environ["GITHUB_REPOSITORY"],
+                  "repository_commit": expected_repo_commit,
+                  "workflow_run_id": expected_run_id,
+                  "python": "3.13.14 x64",
+                  "torch_version": expected_torch,
+                  "xpu_target": expected_target,
+              },
+              "upstream": {
+                  "omni_source_commit": kernel_meta.get("source_commit"),
+                  "kitchen_source_commit": expected_kitchen_commit,
+                  "kitchen_version": kitchen_meta.get("kitchen_version"),
+              },
+              "artifacts": hashes,
+              "validation": {
+                  "github_windows_wheel_build": True,
+                  "metadata_consistency": True,
+                  "intel_arc_hardware_runtime_validation": False,
+                  "vendor_certification": False,
+              },
+          }
+          (dist / "release-manifest.json").write_text(
+              json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Publish the unified GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v\${{ inputs.version }}
+          target_commitish: \${{ github.sha }}
+          name: "ComfyUI Intel XPU Experimental Bundle \${{ inputs.version }}"
+          prerelease: false
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            ## Experimental Windows x64 bundle
+
+            This release combines the OmniXPU BMG core-only kernel with the matching
+            comfy-kitchen and Kitchen XPU runtime provider wheels.
+
+            **Experimental status:** a successful CI build and metadata check prove
+            compilation and packaging only. GitHub-hosted runners do not have Intel
+            Arc GPUs; this release is not a B570 runtime certification, vendor
+            validation, or a claim of complete ComfyUI compatibility.
+
+            - Python: CPython 3.13 x64
+            - PyTorch XPU: \${{ inputs.torch_version }}
+            - OmniXPU target: BMG (core-only; CUTE disabled)
+            - Kitchen XPU provider source: \${{ inputs.kitchen_commit }}
+
+            Review \`release-manifest.json\`, both build metadata files, and
+            \`provider-manifest.json\` before installation. Test only in an isolated
+            ComfyUI environment.
+          files: |
+            bundle/dist/*.whl
+            bundle/dist/SHA256SUMS.txt
+            bundle/dist/release-manifest.json
+            bundle/dist/kernel-build-metadata.json
+            bundle/dist/kitchen-build-metadata.json
+            bundle/dist/provider-manifest.json
+            bundle/dist/kernel-wheel-contents.txt
+          fail_on_unmatched_files: true

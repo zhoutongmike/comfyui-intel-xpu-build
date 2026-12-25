@@ -1,8 +1,9 @@
 # ComfyUI Intel XPU native build (Windows)
 
-This repository builds a **Windows x64** `omni_xpu_kernel` wheel for Intel Arc
-Battlemage (`OMNI_XPU_DEVICE=bmg`) on a disposable GitHub-hosted Windows runner.
-It does not install anything on the owner's PC.
+This repository builds an experimental **Windows x64** bundle for Intel Arc XPU:
+the `omni_xpu_kernel` BMG core-only wheel, the matching `comfy-kitchen` wheel,
+and the co-installable Kitchen XPU runtime provider. Builds run on disposable
+GitHub-hosted Windows runners and do not install anything on the owner's PC.
 
 ## Current build target
 
@@ -22,16 +23,33 @@ The source supports Torch 2.14 by minor ABI, but Intel's Windows guide explicitl
 states that the 2.14 Windows wheel has not yet completed build/install acceptance.
 This workflow is an experimental build attempt, not a vendor-validated binary.
 
-## Run
+## Build and release
 
-Open **Actions → Build Windows BMG wheel → Run workflow**. A push to `main`
-that changes the workflow also starts a build.
+There are three workflows under **Actions**:
 
-The workflow uploads an Actions artifact named `omni-xpu-kernel-windows-bmg` and,
-after validation succeeds, publishes the same wheel, SHA256 manifest, build
-metadata, and wheel file listing as an **experimental GitHub prerelease**.
-Each run receives a unique build-number tag. The release is persistent; the
-Actions artifact remains a short-term convenience.
+1. **Build Windows BMG wheel** builds the OmniXPU kernel by itself.
+2. **Build Kitchen XPU provider wheels** builds the Kitchen wheel and its matching
+   XPU provider by itself.
+3. **Release experimental bundle** runs both builds in parallel, checks that
+   their Torch version, BMG target, repository commit, and workflow run ID match,
+   assembles the three wheels and manifests, then creates one GitHub Release.
+
+Use the first two workflows for standalone diagnostic builds. They upload
+short-lived Actions artifacts only; they do not create Releases. The unified
+workflow is the only workflow that publishes a GitHub Release. It is manually
+triggered and defaults to bundle version `0.1.0`, producing tag `v0.1.0`.
+It refuses to overwrite an existing tag.
+
+The unified Release contains:
+
+- `omni_xpu_kernel` Windows CPython 3.13 wheel
+- `comfy_kitchen` pure-Python wheel
+- `comfy_kitchen_xpu_runtime` Windows provider wheel
+- `SHA256SUMS.txt` and `release-manifest.json`
+- Kernel and Kitchen build metadata, provider manifest, and kernel wheel listing
+
+Bundle versioning is independent of the component package versions. For example,
+bundle `v0.1.0` can contain OmniXPU `0.2.0b4` and Kitchen/provider `0.2.41`.
 
 ## Runtime validation
 

@@ -23,11 +23,26 @@ on:
           - ptl-h
           - dg2
 
+  workflow_call:
+    inputs:
+      kitchen_commit:
+        description: Exact comfy-kitchen-xpu source commit (40-character SHA)
+        required: true
+        type: string
+      torch_version:
+        description: Exact PyTorch XPU version recorded in provider metadata
+        required: true
+        type: string
+      xpu_target:
+        description: Intel XPU target recorded in provider metadata
+        required: true
+        type: string
+
 permissions:
   contents: read
 
 concurrency:
-  group: kitchen-xpu-provider-${{ github.ref }}
+  group: kitchen-xpu-provider-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -188,6 +203,8 @@ jobs:
               "runner": "windows-2025",
               "torch_version_manifest_only": os.environ["TORCH_VERSION"],
               "xpu_target_manifest_only": os.environ["XPU_TARGET"],
+              "build_run_id": os.environ["GITHUB_RUN_ID"],
+              "repository_commit": os.environ["GITHUB_SHA"],
               "hardware_validation": False,
               "wheels": {
                   kitchen_path.name: sha256(kitchen_path),
