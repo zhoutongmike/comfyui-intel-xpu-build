@@ -76,6 +76,11 @@ See [B570 runtime validation](docs/b570-runtime-validation.md) for the exact
 software stack, wheel hashes, workflow configuration, run results, dispatch
 evidence, native source trace, warnings, and remaining limitations.
 
+See [Windows / B570 operator smoke tests](docs/B570-WINDOWS-OPERATOR-SMOKE-TESTS.md)
+for parameterized Portable path setup, environment preflight, native extension
+loading, Kitchen registry checks, reusable RMSNorm/INT8/FP8 test commands,
+known shape constraints, and troubleshooting notes.
+
 See [ComfyUI integration status](docs/COMFYUI-INTEGRATION-STATUS.md) for the consolidated milestone summary, completed work, remaining model/workflow coverage, and deferred Z-Image slowdown investigation.
 
 See [ComfyUI-OmniXPU adapter audit](docs/COMFYUI-OMNIXPU-ADAPTER-AUDIT.md)
